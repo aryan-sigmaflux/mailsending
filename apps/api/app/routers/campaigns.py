@@ -156,13 +156,13 @@ async def _resolve_graph(db, user, c: Campaign) -> tuple[dict, list[str]]:
     return g.single_template_graph(c.template_ids), []
 
 
-def skips_contacted(c: Campaign) -> bool:
-    return bool((c.settings or {}).get("skip_contacted", True))
-
-
 async def _audience(db, user, c: Campaign) -> tuple[list[Contact], dict]:
-    """Sendable leads in the campaign's lists, plus how many were left out and why."""
-    excluded = {"unsubscribed": 0, "invalid": 0, "dnc": 0, "contacted": 0, "contacted_included": 0}
+    """Sendable leads in the campaign's lists, plus how many were left out and why.
+
+    Previously-contacted leads are always sendable (re-contacting is allowed); only do-not-contact,
+    unsubscribed and invalid addresses are left out. ``contacted_included`` is informational.
+    """
+    excluded = {"unsubscribed": 0, "invalid": 0, "dnc": 0, "contacted_included": 0}
     if not c.list_ids:
         return [], excluded
     ids = [uuid.UUID(i) for i in c.list_ids]
@@ -173,7 +173,6 @@ async def _audience(db, user, c: Campaign) -> tuple[list[Contact], dict]:
         .where(list_contacts.c.list_id.in_(ids), Contact.user_id == user.id)
         .distinct()
     )
-    skip = skips_contacted(c)
     out = []
     for ct, dnc, contacted in (await db.execute(stmt)).all():
         if ct.unsubscribed:
@@ -182,8 +181,6 @@ async def _audience(db, user, c: Campaign) -> tuple[list[Contact], dict]:
             excluded["invalid"] += 1
         elif dnc:
             excluded["dnc"] += 1
-        elif contacted and skip:
-            excluded["contacted"] += 1
         else:
             excluded["contacted_included"] += bool(contacted)
             out.append(ct)

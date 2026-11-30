@@ -256,13 +256,7 @@ async def _send(ctx: Ctx, cc: CampaignContact, node: dict) -> str:
         cc.error = f"On the do-not-contact list ({entry['entry']})"
         _finish(cc, "stopped")
         return "stopped"
-    if cc.steps_sent == 0 and (camp.settings or {}).get("skip_contacted", True):
-        # Re-checked at the first send: an overlapping campaign may have emailed them since this one launched.
-        q = select(outreach.contacted_clause(ctx.user.id, contact.email, exclude_campaign=camp.id))
-        if (await db.execute(q)).scalar():
-            cc.error = "Already contacted by another campaign or email"
-            _finish(cc, "stopped")
-            return "stopped"
+    # Previously-contacted leads are emailed again on purpose: only do-not-contact / unsubscribe blocks a send.
 
     if not in_window(camp.schedule or {}, now):
         return _defer(cc, next_window_start(camp.schedule or {}, now))

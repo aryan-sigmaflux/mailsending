@@ -206,8 +206,7 @@ export interface Campaign {
   mailbox_ids: string[];
   /** mode "instant" sends any day/time until done; "window" (also when missing, for older campaigns) uses days + start–end. */
   schedule: { mode?: "instant" | "window"; timezone: string; days: number[]; start: string; end: string; start_at: string | null };
-  /** skip_contacted (default on): leave out leads already emailed by another campaign or a one-off email. */
-  settings: { daily_cap: number; stop_on_reply: boolean; skip_contacted?: boolean };
+  settings: { daily_cap: number; stop_on_reply: boolean };
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
