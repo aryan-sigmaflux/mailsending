@@ -14,7 +14,7 @@ from app.core.security import create_state_token, decode_token
 from app.models import Domain, Mailbox, Message, User
 from app.models.mailing import DEFAULT_WARMUP
 from app.schemas import ORM
-from app.services import limits, oauth, transport
+from app.services import limits, oauth, transport, warmup
 
 router = APIRouter(prefix="/mailboxes", tags=["mailboxes"])
 
@@ -105,6 +105,13 @@ async def _link_domain(db, user: User, mb: Mailbox):
 async def list_mailboxes(user: CurrentUser, db: DB):
     items = (await db.execute(select(Mailbox).where(Mailbox.user_id == user.id).order_by(Mailbox.created_at))).scalars().all()
     return await _with_counts(db, list(items))
+
+
+@router.get("/warmup")
+async def warmup_progress(user: CurrentUser, db: DB):
+    """The warmup engine's real progress per mailbox: score, ramp day, today's sends, inbox placement, rescues."""
+    items = (await db.execute(select(Mailbox).where(Mailbox.user_id == user.id).order_by(Mailbox.created_at))).scalars().all()
+    return list((await warmup.progress(db, [(m, user) for m in items])).values())
 
 
 @router.get("/providers")

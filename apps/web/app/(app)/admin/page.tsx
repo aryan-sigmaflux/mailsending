@@ -13,7 +13,7 @@ import type { Features, Usage, User } from "@/lib/types";
 
 interface Row { user: User; usage: Usage }
 interface Stats { users: number; active_users: number; mailboxes: number; domains: number; running_campaigns: number; emails_today: number; emails_total: number; series: { day: string; sent: number }[] }
-interface PoolRow { id: string; email: string; owner: string; provider: string; status: string; health_score: number }
+interface PoolRow { id: string; email: string; owner: string; provider: string; status: string; health_score: number; warmup_state: string; warmup_score: number; inbox_rate: number | null; reason: string | null }
 
 const LIMITS: [keyof User, string][] = [
   ["max_daily_emails", "Emails / day"], ["max_monthly_emails", "Emails / month"], ["max_domains", "Domains"], ["max_mailboxes", "Mailboxes"],
@@ -143,9 +143,12 @@ export default function AdminPage() {
         ) : !pool.data?.length ? <Empty icon={<Flame />} title="Warmup pool is empty">Mailboxes join the shared pool when their owner turns warmup on.</Empty> : (
           <div className="overflow-x-auto mt-3">
             <table className="table">
-              <thead><tr><th>Mailbox</th><th>Owner</th><th>Status</th><th>Health</th><th /></tr></thead>
+              <thead><tr><th>Mailbox</th><th>Owner</th><th>Status</th><th style={{ width: 180 }}>Warmup progress</th><th>Inbox rate</th><th /></tr></thead>
               <tbody>{pool.data.map((m) => (
-                <tr key={m.id}><td><div className="flex items-center gap-2"><ProviderBadge provider={m.provider} />{m.email}</div></td><td className="text-txt-2">{m.owner}</td><td><StatusBadge status={m.status} /></td><td>{m.health_score}</td>
+                <tr key={m.id}><td><div className="flex items-center gap-2"><ProviderBadge provider={m.provider} />{m.email}</div></td><td className="text-txt-2">{m.owner}</td><td><StatusBadge status={m.status} /></td>
+                  <td title={m.reason ?? undefined}><div className="text-[12px] mb-1">{m.warmup_score}%{m.warmup_state === "great" ? " · working great" : m.warmup_state === "blocked" ? " · paused" : m.warmup_state === "attention" ? " · needs attention" : ""}</div>
+                    <Meter value={m.warmup_score} max={100} tone={m.warmup_state === "great" ? "green" : m.warmup_state === "attention" ? "amber" : m.warmup_state === "blocked" ? "red" : "pink"} /></td>
+                  <td>{m.inbox_rate == null ? "—" : `${m.inbox_rate}%`}</td>
                   <td className="text-right"><button className="btn btn-sm btn-danger" onClick={() => confirmAction(`Remove ${m.email} from the warmup pool?`) && unpool.mutate(m.id)}>Remove from pool</button></td></tr>
               ))}</tbody>
             </table>

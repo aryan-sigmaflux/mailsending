@@ -102,6 +102,34 @@ export interface Mailbox {
   sent_today: number;
 }
 
+/** The warmup engine's real progress for one mailbox (GET /mailboxes/warmup). */
+export interface WarmupProgress {
+  mailbox_id: string;
+  /** off · blocked (see reason) · starting · ramping · attention (poor inbox placement) · great (100%) */
+  state: "off" | "blocked" | "starting" | "ramping" | "attention" | "great";
+  reason: string | null;
+  /** 0–100 = ramp volume actually sent × inbox placement (95%+ counts as full). 100 = warmed up. */
+  score: number;
+  volume_percent: number;
+  /** % of this mailbox's warmup emails that reached the inbox, last 7 days; null until the first is checked. */
+  inbox_rate: number | null;
+  day: number;
+  total_days: number;
+  today_target: number;
+  sent_today: number;
+  sent_total: number;
+  required_total: number;
+  /** Last 7 days, as the sender: landed in inbox / landed in spam (rescued) / never arrived. */
+  inbox: number;
+  spam: number;
+  missing: number;
+  replies_received: number;
+  partners: number;
+  last_sent_at: string | null;
+  last_error: string | null;
+  daily: { day: string; sent: number; inbox: number; spam: number }[];
+}
+
 export interface ContactList {
   id: string;
   name: string;

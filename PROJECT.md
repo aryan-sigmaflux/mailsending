@@ -318,7 +318,7 @@ PROJECT.md
 | Reply & bounce detection | ✅ Built | IMAP poller matches In-Reply-To/References; stop-on-reply |
 | Unified inbox (basic) | ✅ Built | Read replies, reply in thread |
 | AI / Apollo key management | ✅ Built | BYOK, encrypted, connection test |
-| Warmup engine | ⏳ Next | Settings + pool membership saved; sender + IMAP spam-rescue worker not built yet |
+| Warmup engine | ✅ Built | Pool sender (ramp, 07–21 local, spread sends), IMAP checker (inbox/spam/missing, moves spam → inbox, marks read/starred), in-thread replies at reply rate; progress = ramp volume sent × inbox rate (95%+ = full), 100% = warmed up |
 | Apollo agent (Mode A) & document → leads (Mode B) | ⏳ Next | UI shell in place |
 | Research variables (AI web search) | ⏳ Next | Pre-generate + review flow per §3.6 |
 | Scheduled domain re-checks / alerts | ⏳ Next | Manual re-check works today |

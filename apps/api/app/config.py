@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     REPLY_POLL_SECONDS: int = 120
     ENGINE_BATCH_SIZE: int = 50
     RESEARCH_TICK_SECONDS: int = 5
+    WARMUP_SEND_SECONDS: int = 60
+    WARMUP_CHECK_SECONDS: int = 180
 
     @cached_property
     def cors_origins(self) -> list[str]:

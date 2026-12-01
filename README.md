@@ -11,7 +11,7 @@ Spec & decisions: [PROJECT.md](PROJECT.md) · Design references: [design/](desig
 | Part | Tech | Port |
 |---|---|---|
 | `apps/api` | FastAPI · SQLAlchemy 2 (async) · Alembic · Postgres | 8010 |
-| `apps/api` worker | `python -m app.worker` — campaign engine + IMAP reply/bounce poller (Redis-locked) | — |
+| `apps/api` worker | `python -m app.worker` — campaign engine, IMAP reply/bounce poller, warmup engine (Redis-locked) | — |
 | `apps/web` | Next.js 16 · React 19 · TanStack Query · Zustand · React Flow · TipTap | 3010 |
 | infra | `docker-compose.yml` — Postgres 16 (5440), Redis 7 (6390) | |
 
@@ -30,7 +30,7 @@ cp .env.example .env                                # set JWT_SECRET, ENCRYPTION
 .venv/Scripts/python -m app.seed                    # creates the super admin from .env
 .venv/Scripts/python -m uvicorn app.main:app --port 8010
 
-# 3. Worker (separate terminal) — sends campaigns, detects replies/bounces
+# 3. Worker (separate terminal) — sends campaigns, detects replies/bounces, runs warmup
 .venv/Scripts/python -m app.worker
 
 # 4. Web (separate terminal)

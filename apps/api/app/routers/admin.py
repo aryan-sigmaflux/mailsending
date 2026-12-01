@@ -11,6 +11,7 @@ from app.models import AuditLog, Campaign, Domain, Mailbox, Message, UsageDaily,
 from app.models.user import DEFAULT_FEATURES, ROLE_SUPER_ADMIN, ROLE_USER
 from app.routers.auth import build_usage
 from app.schemas import Usage, UserOut
+from app.services import warmup
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -177,10 +178,12 @@ async def delete_user(user_id: uuid.UUID, admin: AdminUser, db: DB):
 @router.get("/warmup-pool")
 async def warmup_pool(_: AdminUser, db: DB):
     rows = (await db.execute(
-        select(Mailbox, User.email).join(User, User.id == Mailbox.user_id).where(Mailbox.warmup_enabled.is_(True))
+        select(Mailbox, User).join(User, User.id == Mailbox.user_id).where(Mailbox.warmup_enabled.is_(True))
     )).all()
-    return [{"id": m.id, "email": m.email, "owner": owner, "provider": m.provider, "status": m.status,
-             "health_score": m.health_score} for m, owner in rows]
+    prog = await warmup.progress(db, [(m, u) for m, u in rows])
+    return [{"id": m.id, "email": m.email, "owner": u.email, "provider": m.provider, "status": m.status,
+             "health_score": m.health_score, "warmup_state": prog[m.id]["state"], "warmup_score": prog[m.id]["score"],
+             "inbox_rate": prog[m.id]["inbox_rate"], "reason": prog[m.id]["reason"]} for m, u in rows]
 
 
 @router.post("/warmup-pool/{mailbox_id}/remove", status_code=204)

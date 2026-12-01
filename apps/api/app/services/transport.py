@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import imaplib
+import random
 import re
 import ssl
 import time
@@ -261,6 +262,109 @@ def fetch_headers_since(c: Conn, last_uid: int, limit: int = 200) -> tuple[list[
                 "body": body[:20000],
             })
         return found, max(uids) if uids else last_uid
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ── Warmup: find warmup emails in the recipient's mailbox, rescue them from spam ──
+
+# Spam folder names to try when the server doesn't flag one with the RFC 6154 \Junk attribute.
+_JUNK_NAMES = {"[gmail]/spam", "[google mail]/spam", "junk", "junk email", "junk e-mail", "spam", "bulk mail",
+               "inbox.junk", "inbox.spam", "inbox/junk", "inbox/spam", "junk mail"}
+_LIST_RE = re.compile(r'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.*)$', re.I)
+
+
+def _imap_quote(name: str) -> str:
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _unquote(name: str) -> str:
+    name = name.strip()
+    if len(name) >= 2 and name[0] == name[-1] == '"':
+        name = re.sub(r"\\(.)", r"\1", name[1:-1])
+    return name
+
+
+def _junk_folder(imap: imaplib.IMAP4) -> str | None:
+    """The mailbox's spam folder: the one flagged \\Junk, else a well-known spam folder name."""
+    typ, data = imap.list()
+    if typ != "OK":
+        return None
+    by_name: list[str] = []
+    for item in data or []:
+        if isinstance(item, tuple):  # name sent as a literal: (b'(\\Flags) "/" {11}', b'Junk Folder')
+            line = item[0].decode(errors="replace").rsplit("{", 1)[0] + '"' + item[1].decode(errors="replace") + '"'
+        elif isinstance(item, bytes):
+            line = item.decode(errors="replace")
+        else:
+            continue
+        m = _LIST_RE.match(line)
+        if not m:
+            continue
+        name = _unquote(m["name"])
+        if "\\junk" in m["flags"].lower():
+            return name
+        by_name.append(name)
+    return next((n for n in by_name if n.lower() in _JUNK_NAMES), None)
+
+
+def _find_uid(imap: imaplib.IMAP4, message_id: str) -> str | None:
+    typ, data = imap.uid("search", None, "HEADER", "Message-ID", f'"{message_id}"')
+    uids = (data[0] or b"").split() if typ == "OK" and data else []
+    return uids[-1].decode() if uids else None
+
+
+def warmup_check(c: Conn, message_ids: list[str], star_ratio: float = 0.3) -> dict[str, str]:
+    """Look for each warmup email (by Message-ID) in the mailbox. Found in INBOX → "inbox". Found in the spam
+    folder → moved to INBOX (the "not spam" signal providers learn from) → "spam". Not found → not in the result.
+    Every found email is marked read, and some are starred / marked important, like a person engaging with it."""
+    imap = _imap_login(c)
+    out: dict[str, str] = {}
+    try:
+        caps = {str(x).upper() for x in imap.capabilities}
+        gmail = "X-GM-EXT-1" in caps
+
+        def engage(uid: str) -> None:
+            imap.uid("STORE", uid, "+FLAGS", r"(\Seen)")
+            if random.random() < star_ratio:
+                imap.uid("STORE", uid, "+FLAGS", r"(\Flagged)")
+                if gmail:
+                    imap.uid("STORE", uid, "+X-GM-LABELS", r"(\Important)")
+
+        typ, _ = imap.select("INBOX")
+        if typ != "OK":
+            raise RuntimeError("Could not open INBOX")
+        for mid in message_ids:
+            uid = _find_uid(imap, mid)
+            if uid:
+                engage(uid)
+                out[mid] = "inbox"
+
+        left = [m for m in message_ids if m not in out]
+        junk = _junk_folder(imap) if left else None
+        if junk:
+            typ, _ = imap.select(_imap_quote(junk))
+            if typ == "OK":
+                expunge = False
+                for mid in left:
+                    uid = _find_uid(imap, mid)
+                    if not uid:
+                        continue
+                    imap.uid("STORE", uid, "+FLAGS", r"(\Seen)")
+                    if "MOVE" in caps:
+                        typ, _ = imap.uid("MOVE", uid, "INBOX")
+                    else:
+                        typ, _ = imap.uid("COPY", uid, "INBOX")
+                        if typ == "OK":
+                            imap.uid("STORE", uid, "+FLAGS", r"(\Deleted)")
+                            expunge = True
+                    out[mid] = "spam"  # it landed in spam; we moved it out (or tried to)
+                if expunge:
+                    imap.expunge()
+        return out
     finally:
         try:
             imap.logout()

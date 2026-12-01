@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -55,9 +55,37 @@ class Mailbox(IdMixin, TimestampMixin, Base):
     warmup: Mapped[dict] = mapped_column(JSONB, default=lambda: dict(DEFAULT_WARMUP))
     # When warmup was last switched on — day 1 of the ramp-up schedule.
     warmup_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Last problem the warmup engine hit with this mailbox (send or IMAP); cleared on the next success.
+    warmup_last_error: Mapped[str | None] = mapped_column(Text)
 
     status: Mapped[str] = mapped_column(String(20), default="active")  # active | error | paused
     last_error: Mapped[str | None] = mapped_column(Text)
     health_score: Mapped[int] = mapped_column(Integer, default=100)
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     imap_last_uid: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class WarmupEmail(IdMixin, Base):
+    """One warmup email sent between two pool mailboxes, and where it landed in the recipient's mailbox."""
+
+    __tablename__ = "warmup_emails"
+    __table_args__ = (
+        Index("ix_warmup_emails_sender_sent", "sender_id", "sent_at"),
+        Index("ix_warmup_emails_recipient_placement", "recipient_id", "placement"),
+    )
+
+    sender_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("mailboxes.id", ondelete="CASCADE"))
+    recipient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("mailboxes.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(10), default="initial")  # initial | reply
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("warmup_emails.id", ondelete="CASCADE"))
+    message_id_header: Mapped[str] = mapped_column(String(255))
+    subject: Mapped[str] = mapped_column(String(300), default="")
+    status: Mapped[str] = mapped_column(String(10), default="sent")  # sent | failed
+    error: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Set by the IMAP checker: inbox | spam (found in spam, moved to inbox) | missing (never arrived)
+    placement: Mapped[str | None] = mapped_column(String(10))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Initial emails picked for a reply (per the sender's reply rate) get a due time; replied_at once sent.
+    reply_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
