@@ -6,15 +6,16 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
-from pydantic import BaseModel, EmailStr
-from sqlalchemy import delete, func, or_, select
-from sqlalchemy.dialects.postgresql import insert
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import String, cast, delete, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from app.core.deps import DB, CurrentUser, get_owned
 from app.models import Campaign, Contact, ContactList, Event, Mailbox, Message, SiteResearch, Suppression, Template, list_contacts
+from app.models.campaign import DEFAULT_SCHEDULE, DEFAULT_SETTINGS
 from app.models.contact import STANDARD_FIELDS
 from app.schemas import ORM
-from app.services import graph, limits, outreach
+from app.services import bulk_verify, graph, limits, outreach
 from app.services.renderer import ALIASES, norm_key
 from app.services.research import ENRICH_FIELDS
 
@@ -26,6 +27,18 @@ FIELD_LEN = {"first_name": 120, "last_name": 120, "city": 120, "country": 120, "
 
 def _clip(k: str, v):
     return v[: FIELD_LEN.get(k, 255)] if isinstance(v, str) else v
+
+
+MAX_TAGS = 30
+
+
+def clean_tags(raw) -> list[str]:
+    """Tags as stored: trimmed, lower-case, inner whitespace collapsed, ≤50 chars, unique, sorted.
+
+    Accepts a list, or one string split on commas / semicolons / pipes (how tags usually look in a CSV cell)."""
+    items = re.split(r"[,;|]", raw) if isinstance(raw, str) else (raw or [])
+    out = {" ".join(str(t).split()).lower()[:50].strip() for t in items}
+    return sorted(t for t in out if t)[:MAX_TAGS]
 
 
 class ListIn(BaseModel):
@@ -57,6 +70,7 @@ class ContactOut(ORM):
     country: str
     fields: dict
     source: str
+    tags: list[str] = []
     verify_status: str
     verify_reason: str
     unsubscribed: bool
@@ -81,6 +95,7 @@ class ContactIn(BaseModel):
     company: str = ""
     title: str = ""
     fields: dict = {}
+    tags: list[str] = []
     list_id: uuid.UUID | None = None
 
 
@@ -135,6 +150,8 @@ def _map_header(h: str) -> str:
             return f
     if k in ("emailaddress", "mail", "workemail", "emailid"):
         return "email"
+    if k in ("tags", "tag", "labels", "label"):
+        return "tags"
     if k in ALIASES and ALIASES[k] in STANDARD_FIELDS:
         return ALIASES[k]
     return h.strip()
@@ -146,6 +163,7 @@ async def import_csv(
     file: UploadFile = File(...),
     mapping: str = Form("{}", description='Optional JSON {"CSV Header": "first_name" | "custom name" | ""}'),
     skip_dnc: bool = Form(True, description="Leave out addresses on the do-not-contact list (by address or domain)"),
+    tags: str = Form("", description="Comma-separated tags added to every imported row (on top of a 'tags' column)"),
 ):
     lst = await get_owned(db, ContactList, list_id, user)
     raw = await file.read()
@@ -169,15 +187,19 @@ async def import_csv(
              "previously_contacted": 0}
     custom_cols: set[str] = set(lst.columns or [])
     seen: set[str] = set()
+    import_tags = clean_tags(tags)
 
     for row in reader:
         stats["rows"] += 1
         values = {"fields": {}}
+        row_tags = list(import_tags)
         for h, target in col_map.items():
             if not target:
                 continue
             v = (row.get(h) or "").strip()
-            if target in STANDARD_FIELDS:
+            if target == "tags":
+                row_tags += clean_tags(v)
+            elif target in STANDARD_FIELDS:
                 values[target] = v
             elif v:
                 values["fields"][target] = v
@@ -202,13 +224,14 @@ async def import_csv(
                     existing.fields = {**(existing.fields or {}), **v}
                 elif v and k != "email":
                     setattr(existing, k, _clip(k, v))
+            existing.tags = clean_tags([*(existing.tags or []), *row_tags])
             contact = existing
             stats["updated"] += 1
         else:
             if remaining <= 0:
                 stats["over_limit"] += 1
                 continue
-            contact = Contact(user_id=user.id, source="csv", **{k: _clip(k, v) for k, v in values.items()})
+            contact = Contact(user_id=user.id, source="csv", tags=clean_tags(row_tags), **{k: _clip(k, v) for k, v in values.items()})
             db.add(contact)
             await db.flush()
             remaining -= 1
@@ -245,40 +268,149 @@ async def preview_headers(list_id: uuid.UUID, user: CurrentUser, db: DB, file: U
 
 # ── Contacts ────────────────────────────────────────────────────
 
+class ContactFilter(BaseModel):
+    """Which contacts a list view (or a bulk action on "everything matching") covers."""
+    list_id: uuid.UUID | None = None
+    q: str = ""
+    status: str = Field("", description="Verification status: valid | invalid | catch_all | risky | unknown")
+    tags: list[str] = Field([], description="Contacts carrying ANY of these tags")
+    untagged: bool = False
+    research: str = Field("", pattern="^(|none|done|pending|failed)$")
+    contacted: str = Field("", pattern="^(|yes|no)$")
+    dnc: str = Field("", pattern="^(|yes|no)$")
+
+
+def filtered(user_id, f: ContactFilter):
+    stmt = select(Contact).where(Contact.user_id == user_id)
+    if f.research:
+        has = select(SiteResearch.id).where(SiteResearch.user_id == user_id, SiteResearch.domain == Contact.research_domain)
+        if f.research == "none":
+            stmt = stmt.where(~has.where(SiteResearch.status.in_(("done", "queued", "running"))).exists())
+        else:
+            states = {"done": ("done",), "pending": ("queued", "running"), "failed": ("failed", "cancelled")}[f.research]
+            stmt = stmt.where(has.where(SiteResearch.status.in_(states)).exists())
+    if f.list_id:
+        stmt = stmt.where(Contact.id.in_(select(list_contacts.c.contact_id).where(list_contacts.c.list_id == f.list_id)))
+    if f.q:
+        like = f"%{f.q.lower()}%"
+        stmt = stmt.where(or_(Contact.email.like(like), func.lower(Contact.first_name).like(like),
+                              func.lower(Contact.last_name).like(like), func.lower(Contact.company).like(like)))
+    if f.status:
+        stmt = stmt.where(Contact.verify_status == f.status)
+    if f.tags:
+        stmt = stmt.where(Contact.tags.overlap(cast(clean_tags(f.tags), ARRAY(String))))
+    if f.untagged:
+        stmt = stmt.where(func.cardinality(Contact.tags) == 0)
+    if f.contacted:
+        cond = outreach.contacted_clause(user_id, Contact.email)
+        stmt = stmt.where(cond if f.contacted == "yes" else ~cond)
+    if f.dnc:
+        cond = outreach.dnc_clause(user_id, Contact.email)
+        stmt = stmt.where(cond if f.dnc == "yes" else ~cond)
+    return stmt
+
+
 @router.get("/contacts")
 async def get_contacts(
     user: CurrentUser, db: DB,
     list_id: uuid.UUID | None = None, q: str = "", status_filter: str = Query("", alias="status"),
     page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=500),
+    tag: list[str] = Query([], description="Repeat to match contacts carrying any of several tags"),
+    untagged: bool = Query(False, description="Only contacts without any tag"),
     research: str = Query("", pattern="^(|none|done|pending|failed)$", description="Filter by website research state"),
     contacted: str = Query("", pattern="^(|yes|no)$", description="Only leads we have (yes) / haven't (no) emailed"),
     dnc: str = Query("", pattern="^(|yes|no)$", description="Only leads on (yes) / off (no) the do-not-contact list"),
+    id: list[uuid.UUID] = Query([], description="Only these contacts (e.g. to show a campaign's hand-picked leads)"),
 ):
-    stmt = select(Contact).where(Contact.user_id == user.id)
-    if research:
-        has = select(SiteResearch.id).where(SiteResearch.user_id == user.id, SiteResearch.domain == Contact.research_domain)
-        if research == "none":
-            stmt = stmt.where(~has.where(SiteResearch.status.in_(("done", "queued", "running"))).exists())
-        else:
-            states = {"done": ("done",), "pending": ("queued", "running"), "failed": ("failed", "cancelled")}[research]
-            stmt = stmt.where(has.where(SiteResearch.status.in_(states)).exists())
-    if list_id:
-        stmt = stmt.join(list_contacts, list_contacts.c.contact_id == Contact.id).where(list_contacts.c.list_id == list_id)
-    if q:
-        like = f"%{q.lower()}%"
-        stmt = stmt.where(or_(Contact.email.like(like), func.lower(Contact.first_name).like(like),
-                              func.lower(Contact.last_name).like(like), func.lower(Contact.company).like(like)))
-    if status_filter:
-        stmt = stmt.where(Contact.verify_status == status_filter)
-    if contacted:
-        cond = outreach.contacted_clause(user.id, Contact.email)
-        stmt = stmt.where(cond if contacted == "yes" else ~cond)
-    if dnc:
-        cond = outreach.dnc_clause(user.id, Contact.email)
-        stmt = stmt.where(cond if dnc == "yes" else ~cond)
+    f = ContactFilter(list_id=list_id, q=q, status=status_filter, tags=tag, untagged=untagged, research=research,
+                      contacted=contacted, dnc=dnc)
+    stmt = filtered(user.id, f)
+    if id:
+        stmt = stmt.where(Contact.id.in_(id))
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
-    rows = (await db.execute(stmt.order_by(Contact.created_at.desc()).offset((page - 1) * size).limit(size))).scalars().all()
+    rows = (await db.execute(stmt.order_by(Contact.created_at.desc(), Contact.id).offset((page - 1) * size).limit(size))).scalars().all()
     return {"total": total, "items": await annotate(db, user.id, rows)}
+
+
+@router.get("/contacts/tags")
+async def contact_tags(user: CurrentUser, db: DB):
+    """Every tag in use, with how many contacts carry it (most used first), plus the untagged count."""
+    t = func.unnest(Contact.tags).label("tag")
+    sub = select(t).where(Contact.user_id == user.id).subquery()
+    rows = (await db.execute(select(sub.c.tag, func.count()).group_by(sub.c.tag).order_by(func.count().desc(), sub.c.tag))).all()
+    untagged = (await db.execute(select(func.count()).select_from(Contact)
+                                 .where(Contact.user_id == user.id, func.cardinality(Contact.tags) == 0))).scalar_one()
+    return {"tags": [{"tag": tag, "count": n} for tag, n in rows], "untagged": untagged}
+
+
+class BulkIn(BaseModel):
+    """Act on hand-picked contacts (``ids``) or on every contact matching ``filter`` — exactly one of the two."""
+    ids: list[uuid.UUID] | None = None
+    filter: ContactFilter | None = None
+    action: str = Field(pattern="^(add_tags|remove_tags|set_tags|delete|verify|campaign)$")
+    tags: list[str] = []
+    campaign_name: str = ""
+
+
+async def _resolve_ids(db, user, body: BulkIn) -> list[uuid.UUID]:
+    if (body.ids is None) == (body.filter is None):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Pass either ids or filter")
+    if body.ids is not None:
+        stmt = select(Contact.id).where(Contact.user_id == user.id, Contact.id.in_(body.ids))
+    else:
+        if body.filter.list_id:
+            await get_owned(db, ContactList, body.filter.list_id, user)
+        stmt = filtered(user.id, body.filter).with_only_columns(Contact.id)
+    return list((await db.execute(stmt.order_by(Contact.created_at.desc(), Contact.id))).scalars())
+
+
+def _chunks(ids: list, n: int = 5000):
+    for i in range(0, len(ids), n):
+        yield ids[i:i + n]
+
+
+@router.post("/contacts/bulk")
+async def bulk_contacts(body: BulkIn, user: CurrentUser, db: DB):
+    """Tag, untag, delete, verify, or start a draft campaign for a set of contacts."""
+    ids = await _resolve_ids(db, user, body)
+    tags = clean_tags(body.tags)
+    if body.action in ("add_tags", "remove_tags") and not tags:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Name at least one tag")
+    if not ids:
+        return {"action": body.action, "affected": 0}
+
+    if body.action == "verify":
+        credits = await limits.verification_credits_left(db, user)
+        if credits <= 0:
+            raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, "No verification credits left this month")
+        emails = list((await db.execute(select(Contact.email).where(Contact.id.in_(ids)))).scalars())
+        queued, skipped = await bulk_verify.enqueue(user.id, emails, credits)
+        return {"action": "verify", "affected": len(ids), "queued": queued, "skipped_no_credits": skipped}
+
+    if body.action == "campaign":
+        camp = Campaign(user_id=user.id, name=(body.campaign_name.strip() or f"Campaign · {len(ids)} contacts")[:200],
+                        contact_ids=[str(i) for i in ids], schedule={**DEFAULT_SCHEDULE, "mode": "instant"},
+                        settings=dict(DEFAULT_SETTINGS))
+        db.add(camp)
+        await db.commit()
+        return {"action": "campaign", "affected": len(ids), "campaign_id": camp.id}
+
+    for chunk in _chunks(ids):
+        where = (Contact.user_id == user.id, Contact.id.in_(chunk))
+        if body.action == "delete":
+            await db.execute(delete(Contact).where(*where))
+        elif body.action == "set_tags":
+            await db.execute(update(Contact).where(*where).values(tags=tags))
+        elif body.action == "add_tags":
+            await db.execute(update(Contact).where(*where).values(tags=text(
+                "ARRAY(SELECT DISTINCT t FROM unnest(contacts.tags || CAST(:new_tags AS varchar(50)[])) AS t ORDER BY t)"
+            ).bindparams(new_tags=tags)))
+        else:
+            await db.execute(update(Contact).where(*where).values(tags=text(
+                "ARRAY(SELECT t FROM unnest(contacts.tags) AS t WHERE t <> ALL(CAST(:old_tags AS varchar(50)[])) ORDER BY t)"
+            ).bindparams(old_tags=tags)))
+    await db.commit()
+    return {"action": body.action, "affected": len(ids)}
 
 
 @router.get("/contacts/summary")
@@ -345,6 +477,8 @@ async def add_contact(body: ContactIn, user: CurrentUser, db: DB):
         db.add(c)
     c.first_name, c.last_name, c.company, c.title = body.first_name, body.last_name, body.company, body.title
     c.fields = {**(c.fields or {}), **body.fields}
+    if body.tags:
+        c.tags = clean_tags([*(c.tags or []), *body.tags])
     await db.flush()
     if body.list_id:
         await get_owned(db, ContactList, body.list_id, user)
@@ -352,6 +486,18 @@ async def add_contact(body: ContactIn, user: CurrentUser, db: DB):
     await db.commit()
     await db.refresh(c)
     return c
+
+
+class TagsIn(BaseModel):
+    tags: list[str]
+
+
+@router.put("/contacts/{contact_id}/tags", response_model=list[str])
+async def set_contact_tags(contact_id: uuid.UUID, body: TagsIn, user: CurrentUser, db: DB):
+    c = await get_owned(db, Contact, contact_id, user)
+    c.tags = clean_tags(body.tags)
+    await db.commit()
+    return c.tags
 
 
 @router.delete("/contacts/{contact_id}", status_code=204)

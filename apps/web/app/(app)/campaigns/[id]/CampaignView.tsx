@@ -1,15 +1,15 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChartColumn, CircleCheck, CircleExclamationPoint, Eye, MousePointerClick, Pause, Play, Reply, Rocket, Save } from "lucide-react";
+import { ArrowLeft, ChartColumn, CircleCheck, CircleExclamationPoint, Eye, MousePointerClick, Pause, Play, Reply, Rocket, Save, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "@/components/toast";
-import { Empty, Field, Meter, Modal, ProviderBadge, Seg, Skeleton, Spinner, StatusBadge, Toggle } from "@/components/ui";
+import { Empty, Field, Meter, Modal, ProviderBadge, Seg, Skeleton, Spinner, StatusBadge, Toggle, VerifyBadge } from "@/components/ui";
 import { get, post, put } from "@/lib/api";
 import { DAYS, TIMEZONES, ago, num, pct, until } from "@/lib/format";
-import type { Campaign, ContactList, Mailbox, Paged, Sequence, Template } from "@/lib/types";
+import type { Campaign, Contact, ContactList, Mailbox, Paged, Sequence, TagSummary, Template } from "@/lib/types";
 
 interface Excluded { unsubscribed: number; invalid: number; dnc: number; contacted_included: number }
 interface Preflight { errors: string[]; audience: number; excluded: Excluded; variables: string[]; missing: { variable: string; leads: number }[]; leads_missing: number; capacity_today: number; mailbox_capacity_per_day: number }
@@ -45,6 +45,74 @@ function Picker<T extends { id: string }>({ items, value, onChange, render, empt
   );
 }
 
+/** Pick tags (everyone carrying any of them is included). */
+function TagPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const tags = useQuery({ queryKey: ["contact-tags"], queryFn: () => get<TagSummary>("/contacts/tags") });
+  const known = new Set(tags.data?.tags.map((t) => t.tag));
+  const rows = [...(tags.data?.tags ?? []), ...value.filter((t) => !known.has(t)).map((tag) => ({ tag, count: 0 }))];
+  if (!rows.length) return <div className="tile text-[12.5px] text-muted">No tags yet — <Link className="text-pink" href="/contacts">tag contacts</Link> to target them here.</div>;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {rows.map(({ tag, count }) => (
+        <button key={tag} type="button" className={`chip ${value.includes(tag) ? "on" : ""}`} style={{ padding: "4px 11px", fontSize: 12.5 }}
+          onClick={() => onChange(value.includes(tag) ? value.filter((t) => t !== tag) : [...value, tag])}>
+          <span>{tag} · {num(count)}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const PICKED_PREVIEW = 50;
+
+/** Hand-pick individual contacts: search, tick, and see who's already picked. */
+function ContactPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [q, setQ] = useState("");
+  const results = useQuery({
+    queryKey: ["contacts", "picker", q],
+    queryFn: () => get<Paged<Contact>>(`/contacts?${new URLSearchParams({ q, size: "20" })}`),
+    enabled: q.trim().length > 0,
+  });
+  const shown = value.slice(0, PICKED_PREVIEW);
+  const picked = useQuery({
+    queryKey: ["contacts", "picked", shown],
+    queryFn: () => { const p = new URLSearchParams({ size: String(PICKED_PREVIEW) }); shown.forEach((id) => p.append("id", id)); return get<Paged<Contact>>(`/contacts?${p}`); },
+    enabled: shown.length > 0,
+  });
+  const has = new Set(value);
+  const toggle = (id: string) => onChange(has.has(id) ? value.filter((x) => x !== id) : [...value, id]);
+  return (
+    <div className="flex flex-col gap-2">
+      {value.length > 0 && (
+        <div className="tile flex flex-wrap items-center gap-1.5" style={{ padding: "8px 10px" }}>
+          {picked.data?.items.map((c) => (
+            <span key={c.id} className="badge b-pink" title={[c.first_name, c.last_name, c.company].filter(Boolean).join(" · ")}>
+              {c.email}<button type="button" aria-label={`Remove ${c.email}`} className="-mr-1 opacity-70 hover:opacity-100" onClick={() => toggle(c.id)}><X width={11} height={11} /></button>
+            </span>
+          ))}
+          {value.length > PICKED_PREVIEW && <span className="text-[12px] text-muted">and {num(value.length - PICKED_PREVIEW)} more</span>}
+          <span className="flex-1" />
+          <button type="button" className="link text-[12px]" onClick={() => onChange([])}>Clear {num(value.length)}</button>
+        </div>
+      )}
+      <div className="ask" style={{ height: 38 }}><Search /><input placeholder="Search contacts by email, name or company to add" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      {q.trim() && (
+        <div className="flex flex-col gap-1.5 max-h-60 overflow-y-auto pr-1">
+          {results.isLoading ? <Skeleton h={60} /> : !results.data?.items.length ? <div className="text-[12.5px] text-muted px-1">No contacts match</div> : results.data.items.map((c) => (
+            <label key={c.id} className="check tile" style={{ padding: "8px 12px" }}>
+              <input type="checkbox" checked={has.has(c.id)} onChange={() => toggle(c.id)} />
+              <span className="min-w-0 flex-1 flex items-center gap-2">
+                <span className="truncate-1 flex-1">{c.email}<small className="text-muted ml-2">{[c.first_name, c.last_name, c.company].filter(Boolean).join(" · ")}</small></span>
+                {c.verify_status !== "unknown" && <VerifyBadge status={c.verify_status} />}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Setup({ c }: { c: Campaign }) {
   const qc = useQueryClient();
   const [f, setF] = useState(c);
@@ -57,7 +125,7 @@ function Setup({ c }: { c: Campaign }) {
   const tpls = useQuery({ queryKey: ["templates"], queryFn: () => get<Template[]>("/templates") });
   const seqs = useQuery({ queryKey: ["sequences"], queryFn: () => get<Sequence[]>("/sequences") });
 
-  const body = () => ({ name: f.name, kind: f.kind, sequence_id: f.sequence_id, template_ids: f.template_ids, list_ids: f.list_ids, mailbox_ids: f.mailbox_ids, schedule: f.schedule, settings: f.settings });
+  const body = () => ({ name: f.name, kind: f.kind, sequence_id: f.sequence_id, template_ids: f.template_ids, list_ids: f.list_ids, tags: f.tags ?? [], contact_ids: f.contact_ids ?? [], mailbox_ids: f.mailbox_ids, schedule: f.schedule, settings: f.settings });
   const save = useMutation({ mutationFn: () => put<Campaign>(`/campaigns/${c.id}`, body()), onSuccess: (x) => { setDirty(false); qc.setQueryData(["campaign", c.id], x); }, onError: toast.err });
   const preflight = useMutation({ mutationFn: async () => { if (dirty) await save.mutateAsync(); return post<Preflight>(`/campaigns/${c.id}/preflight`); }, onError: toast.err });
   const launch = useMutation({
@@ -113,7 +181,13 @@ function Setup({ c }: { c: Campaign }) {
               <Picker items={lists.data ?? []} value={f.list_ids} onChange={(v) => set({ list_ids: v })} empty={<>No lists — <Link className="text-pink" href="/leads">import leads</Link></>}
                 render={(l) => <span className="flex justify-between gap-2"><span className="truncate-1">{l.name}</span><small className="text-muted">{num(l.contact_count)}</small></span>} />
             </div>
-            <p className="text-[11.5px] text-muted mt-2">Unsubscribed, suppressed and verified-invalid emails are excluded automatically.</p>
+            <div className="field mt-4"><span>Tags <small>— everyone with any of the chosen tags</small></span>
+              <TagPicker value={f.tags ?? []} onChange={(v) => set({ tags: v })} />
+            </div>
+            <div className="field mt-4"><span>Individual contacts</span>
+              <ContactPicker value={f.contact_ids ?? []} onChange={(v) => set({ contact_ids: v })} />
+            </div>
+            <p className="text-[11.5px] text-muted mt-3">Lists, tags and individual contacts are combined, and anyone matching more than one is emailed once. Unsubscribed, suppressed and verified-invalid emails are excluded automatically.</p>
           </article>
 
           <article className="card">

@@ -154,6 +154,8 @@ export interface Contact {
   country: string;
   fields: Record<string, string>;
   source: string;
+  /** Lower-case labels used to segment leads. */
+  tags: string[];
   verify_status: VerifyStatus;
   verify_reason: string;
   unsubscribed: boolean;
@@ -231,6 +233,10 @@ export interface Campaign {
   sequence_id: string | null;
   template_ids: string[];
   list_ids: string[];
+  /** Audience also includes every contact carrying any of these tags… */
+  tags: string[];
+  /** …and these hand-picked contacts. */
+  contact_ids: string[];
   mailbox_ids: string[];
   /** mode "instant" sends any day/time until done; "window" (also when missing, for older campaigns) uses days + start–end. */
   schedule: { mode?: "instant" | "window"; timezone: string; days: number[]; start: string; end: string; start_at: string | null };
@@ -327,3 +333,6 @@ export interface ResearchCatalog {
   default_location: number;
   languages: string[];
 }
+
+export interface TagCount { tag: string; count: number }
+export interface TagSummary { tags: TagCount[]; untagged: number }

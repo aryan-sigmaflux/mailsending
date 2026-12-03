@@ -3,8 +3,8 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, String, Table, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, String, Table, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base, IdMixin, TimestampMixin
@@ -33,7 +33,7 @@ class ContactList(IdMixin, TimestampMixin, Base):
 
 class Contact(IdMixin, TimestampMixin, Base):
     __tablename__ = "contacts"
-    __table_args__ = (UniqueConstraint("user_id", "email"),)
+    __table_args__ = (UniqueConstraint("user_id", "email"), Index("ix_contacts_tags", "tags", postgresql_using="gin"))
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True)
     email: Mapped[str] = mapped_column(String(320))
@@ -48,6 +48,8 @@ class Contact(IdMixin, TimestampMixin, Base):
     country: Mapped[str] = mapped_column(String(120), default="")
     fields: Mapped[dict] = mapped_column(JSONB, default=dict)
     source: Mapped[str] = mapped_column(String(20), default="manual")
+    # Free-form labels for segmenting leads ("investor", "warm", "q1-event"). Stored lower-case, trimmed, unique.
+    tags: Mapped[list[str]] = mapped_column(ARRAY(String(50)), default=list, server_default="{}")
 
     verify_status: Mapped[str] = mapped_column(String(20), default="unknown")  # valid|invalid|catch_all|risky|unknown
     verify_reason: Mapped[str] = mapped_column(String(200), default="")

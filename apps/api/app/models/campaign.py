@@ -27,7 +27,10 @@ class Campaign(IdMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft|running|paused|completed
     sequence_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("sequences.id", ondelete="SET NULL"))
     template_ids: Mapped[list] = mapped_column(JSONB, default=list)  # single-template campaigns (random pick)
+    # Audience = contacts in any of these lists ∪ contacts carrying any of these tags ∪ these individual contacts.
     list_ids: Mapped[list] = mapped_column(JSONB, default=list)
+    tags: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    contact_ids: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     mailbox_ids: Mapped[list] = mapped_column(JSONB, default=list)
     schedule: Mapped[dict] = mapped_column(JSONB, default=lambda: dict(DEFAULT_SCHEDULE))
     settings: Mapped[dict] = mapped_column(JSONB, default=lambda: dict(DEFAULT_SETTINGS))

@@ -5,12 +5,13 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, literal_column, select, true
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import String, cast, false, func, literal_column, or_, select, true
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from app.core.deps import DB, CurrentUser, get_owned
 from app.models import Campaign, CampaignContact, Contact, ContactList, Event, Mailbox, Message, Sequence, Template, list_contacts
 from app.models.campaign import DEFAULT_SCHEDULE, DEFAULT_SETTINGS, LIVE_STATES
+from app.routers.contacts import clean_tags
 from app.schemas import ORM
 from app.services import graph as g
 from app.services import limits, outreach, renderer
@@ -24,6 +25,8 @@ class CampaignIn(BaseModel):
     sequence_id: uuid.UUID | None = None
     template_ids: list[uuid.UUID] = []
     list_ids: list[uuid.UUID] = []
+    tags: list[str] = []
+    contact_ids: list[uuid.UUID] = []
     mailbox_ids: list[uuid.UUID] = []
     schedule: dict = {}
     settings: dict = {}
@@ -37,6 +40,8 @@ class CampaignOut(ORM):
     sequence_id: uuid.UUID | None
     template_ids: list
     list_ids: list
+    tags: list = []
+    contact_ids: list = []
     mailbox_ids: list
     schedule: dict
     settings: dict
@@ -82,6 +87,12 @@ async def _out(db, items: list[Campaign]) -> list[CampaignOut]:
 async def _check_refs(db, user, body: CampaignIn):
     for lid in body.list_ids:
         await get_owned(db, ContactList, lid, user)
+    if body.contact_ids:
+        ids = set(body.contact_ids)
+        owned = (await db.execute(select(func.count()).select_from(Contact)
+                                  .where(Contact.user_id == user.id, Contact.id.in_(ids)))).scalar_one()
+        if owned != len(ids):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Some of the chosen contacts don't exist")
     for mid in body.mailbox_ids:
         await get_owned(db, Mailbox, mid, user)
     for tid in body.template_ids:
@@ -96,6 +107,8 @@ def _apply(c: Campaign, body: CampaignIn):
     c.sequence_id = body.sequence_id if body.kind == "sequence" else None
     c.template_ids = [str(t) for t in body.template_ids]
     c.list_ids = [str(i) for i in body.list_ids]
+    c.tags = clean_tags(body.tags)
+    c.contact_ids = [str(i) for i in dict.fromkeys(body.contact_ids)]
     c.mailbox_ids = [str(i) for i in body.mailbox_ids]
     c.schedule = {**DEFAULT_SCHEDULE, **(c.schedule or {}), **body.schedule}
     c.settings = {**DEFAULT_SETTINGS, **(c.settings or {}), **body.settings}
@@ -156,22 +169,32 @@ async def _resolve_graph(db, user, c: Campaign) -> tuple[dict, list[str]]:
     return g.single_template_graph(c.template_ids), []
 
 
+def has_audience(c: Campaign) -> bool:
+    return bool(c.list_ids or c.tags or c.contact_ids)
+
+
 async def _audience(db, user, c: Campaign) -> tuple[list[Contact], dict]:
-    """Sendable leads in the campaign's lists, plus how many were left out and why.
+    """Sendable leads — in any of the campaign's lists, carrying any of its tags, or hand-picked — plus how many
+    were left out and why.
 
     Previously-contacted leads are always sendable (re-contacting is allowed); only do-not-contact,
     unsubscribed and invalid addresses are left out. ``contacted_included`` is informational.
     """
     excluded = {"unsubscribed": 0, "invalid": 0, "dnc": 0, "contacted_included": 0}
-    if not c.list_ids:
+    if not has_audience(c):
         return [], excluded
-    ids = [uuid.UUID(i) for i in c.list_ids]
+    who = []
+    if c.list_ids:
+        lids = [uuid.UUID(i) for i in c.list_ids]
+        who.append(Contact.id.in_(select(list_contacts.c.contact_id).where(list_contacts.c.list_id.in_(lids))))
+    if c.tags:
+        who.append(Contact.tags.overlap(cast(list(c.tags), ARRAY(String))))
+    if c.contact_ids:
+        who.append(Contact.id.in_([uuid.UUID(i) for i in c.contact_ids]))
     stmt = (
         select(Contact, outreach.dnc_clause(user.id, Contact.email).label("dnc"),
                outreach.contacted_clause(user.id, Contact.email, exclude_campaign=c.id).label("contacted"))
-        .join(list_contacts, list_contacts.c.contact_id == Contact.id)
-        .where(list_contacts.c.list_id.in_(ids), Contact.user_id == user.id)
-        .distinct()
+        .where(Contact.user_id == user.id, or_(false(), *who))
     )
     out = []
     for ct, dnc, contacted in (await db.execute(stmt)).all():
@@ -194,14 +217,14 @@ async def preflight(campaign_id: uuid.UUID, user: CurrentUser, db: DB):
     graph, errors = await _resolve_graph(db, user, c)
     if not c.mailbox_ids:
         errors.append("Choose at least one sending mailbox")
-    if not c.list_ids:
-        errors.append("Choose at least one lead list")
+    if not has_audience(c):
+        errors.append("Choose who to send to — a lead list, a tag or individual contacts")
     mbs = (await db.execute(select(Mailbox).where(Mailbox.id.in_([uuid.UUID(m) for m in c.mailbox_ids or []])))).scalars().all()
     if mbs and all(m.status != "active" for m in mbs):
         errors.append("None of the selected mailboxes are healthy")
     contacts, excluded = await _audience(db, user, c)
-    if c.list_ids and not contacts:
-        errors.append("The selected lists have no sendable contacts")
+    if has_audience(c) and not contacts:
+        errors.append("The chosen audience has no sendable contacts")
 
     templates = (await db.execute(select(Template).where(Template.id.in_([uuid.UUID(t) for t in g.template_ids_in(graph)])))).scalars().all() if graph else []
     by_id = {str(t.id): t for t in templates}
@@ -274,7 +297,8 @@ async def pause(campaign_id: uuid.UUID, user: CurrentUser, db: DB):
 async def duplicate(campaign_id: uuid.UUID, user: CurrentUser, db: DB):
     src = await get_owned(db, Campaign, campaign_id, user)
     c = Campaign(user_id=user.id, name=f"{src.name} (copy)", kind=src.kind, sequence_id=src.sequence_id,
-                 template_ids=src.template_ids, list_ids=src.list_ids, mailbox_ids=src.mailbox_ids,
+                 template_ids=src.template_ids, list_ids=src.list_ids, tags=src.tags,
+                 contact_ids=src.contact_ids, mailbox_ids=src.mailbox_ids,
                  schedule=src.schedule, settings=src.settings)
     db.add(c)
     await db.commit()
