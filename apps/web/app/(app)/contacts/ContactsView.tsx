@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Contact as ContactIcon, Eye, FileUp, Globe, History, MailCheck, MousePointerClick, Plus, Reply, Search, Send, Tag as TagIcon, Trash } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { AddContactModal } from "@/components/AddContactModal";
 import { ContactHistoryModal, OutreachBadges } from "@/components/outreach";
 import { TagBadge, TagInput } from "@/components/tags";
 import { toast } from "@/components/toast";
@@ -81,6 +82,7 @@ function AllContacts({ summary }: { summary?: Summary }) {
   const [tagModal, setTagModal] = useState<{ mode: "add_tags" | "remove_tags" | "set_tags"; target: Target; count: number; initial: string[] } | null>(null);
   const [campaignFor, setCampaignFor] = useState<{ target: Target; count: number } | null>(null);
   const [campaignName, setCampaignName] = useState("");
+  const [adding, setAdding] = useState(false);
 
   const untagged = tags.includes(UNTAGGED);
   const realTags = tags.filter((t) => t !== UNTAGGED);
@@ -141,6 +143,7 @@ function AllContacts({ summary }: { summary?: Summary }) {
           {HEALTH.map((h) => <option key={h.value} value={h.value}>{h.label}</option>)}
         </select>
         <div className="ask" style={{ height: 38, width: 260 }}><Search /><input placeholder="Search email, name, company" value={q} onChange={(e) => { setQ(e.target.value); reset(); }} /></div>
+        <button className="btn btn-primary" onClick={() => setAdding(true)}><Plus /> Add contact</button>
       </div>
 
       {!!(tagSummary.data && (tagSummary.data.tags.length || tags.length)) && (
@@ -179,8 +182,9 @@ function AllContacts({ summary }: { summary?: Summary }) {
 
       <div className="overflow-x-auto mt-4">
         {list.isLoading ? <Skeleton h={220} /> : !items.length ? (
-          <Empty icon={<ContactIcon />} title={filtered ? "No contacts match" : "No contacts yet"}>
-            {!filtered && "Import a lead list — every address you store and every email you send is tracked here."}
+          <Empty icon={<ContactIcon />} title={filtered ? "No contacts match" : "No contacts yet"}
+            action={!filtered && <button className="btn btn-primary" onClick={() => setAdding(true)}><Plus /> Add contact</button>}>
+            {!filtered && "Add a contact by hand or import a lead list — every address you store and every email you send is tracked here."}
           </Empty>
         ) : (
           <table className="table">
@@ -227,6 +231,7 @@ function AllContacts({ summary }: { summary?: Summary }) {
       </div>
       <Pager page={page} total={total} onPage={setPage} />
       <ContactHistoryModal contactId={open} onClose={() => setOpen(null)} />
+      {adding && <AddContactModal onClose={() => setAdding(false)} />}
       {tagModal && <TagModal key={tagModal.mode + JSON.stringify(tagModal.target)} mode={tagModal.mode} count={tagModal.count} initial={tagModal.initial}
         suggestions={allTags} busy={bulk.isPending} onClose={() => setTagModal(null)}
         onSubmit={(t) => bulk.mutate({ action: tagModal.mode, target: tagModal.target, tags: t })} />}

@@ -1,9 +1,10 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, FileUp, History, MailCheck, Plus, ScanSearch, Search, Trash, Upload, Users } from "lucide-react";
+import { Ban, FileUp, History, MailCheck, Plus, ScanSearch, Search, Trash, Upload, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { AddContactModal } from "@/components/AddContactModal";
 import { ContactHistoryModal, OutreachBadges } from "@/components/outreach";
 import { toast } from "@/components/toast";
 import { Empty, Field, Modal, PageHeader, Skeleton, Spinner, VerifyBadge, confirmAction } from "@/components/ui";
@@ -160,6 +161,7 @@ export default function LeadsPage() {
   const [listName, setListName] = useState("");
   const [importing, setImporting] = useState<ContactList | null>(null);
   const [historyOf, setHistoryOf] = useState<string | null>(null);
+  const [addingTo, setAddingTo] = useState<ContactList | null>(null);
 
   const lists = useQuery({ queryKey: ["lists"], queryFn: () => get<ContactList[]>("/lists") });
   const active = lists.data?.some((l) => l.id === picked) ? picked : (lists.data?.[0]?.id ?? null);
@@ -212,6 +214,7 @@ export default function LeadsPage() {
                   <p className="card-sub">{num(current.contact_count)} contacts{current.columns.length ? ` · custom variables: ${current.columns.map((c) => `{{${c}}}`).join(" ")}` : ""}</p>
                 </div>
                 <div className="ask" style={{ height: 38, width: 240 }}><Search /><input placeholder="Search contacts" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
+                <button className="btn btn-sm btn-ghost" onClick={() => setAddingTo(current)}><UserPlus /> Add contact</button>
                 <button className="btn btn-sm btn-ghost" onClick={() => setImporting(current)}><Upload /> Import CSV</button>
                 <button className="btn btn-sm btn-ghost" onClick={() => verify.mutate(current.id)} disabled={verify.isPending}><MailCheck /> Verify list</button>
                 <Link className="btn btn-sm btn-ghost" href="/leads/research"><ScanSearch /> Research</Link>
@@ -227,7 +230,7 @@ export default function LeadsPage() {
               </div>
               <div className="overflow-x-auto mt-4">
                 {contacts.isLoading ? <Skeleton h={200} /> : !contacts.data?.items.length ? (
-                  <Empty icon={<FileUp />} title={q ? "No matches" : "This list is empty"} action={!q && <button className="btn btn-primary" onClick={() => setImporting(current)}><Upload /> Import CSV</button>} />
+                  <Empty icon={<FileUp />} title={q ? "No matches" : "This list is empty"} action={!q && <div className="flex gap-2 justify-center"><button className="btn btn-primary" onClick={() => setImporting(current)}><Upload /> Import CSV</button><button className="btn btn-dark" onClick={() => setAddingTo(current)}><UserPlus /> Add contact</button></div>} />
                 ) : (
                   <table className="table">
                     <thead><tr><th>Email</th><th>Name</th><th>Company</th><th>Title</th><th>Status</th><th title="Website research score">Website</th>{current.columns.slice(0, 3).map((c) => <th key={c}>{c}</th>)}<th /></tr></thead>
@@ -278,6 +281,7 @@ export default function LeadsPage() {
       </Modal>
       <ImportModal key={importing?.id ?? "none"} list={importing} onClose={() => setImporting(null)} />
       <ContactHistoryModal contactId={historyOf} onClose={() => setHistoryOf(null)} />
+      {addingTo && <AddContactModal list={addingTo} onClose={() => setAddingTo(null)} />}
     </>
   );
 }

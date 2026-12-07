@@ -89,14 +89,25 @@ async def annotate(db, user_id, contacts) -> list[ContactOut]:
 
 
 class ContactIn(BaseModel):
+    """One contact entered by hand. Blank fields leave an existing contact's values untouched."""
     email: EmailStr
     first_name: str = ""
     last_name: str = ""
+    full_name: str = Field("", description="Split into first / last name when those are blank; kept as {{FullName}} if it differs")
     company: str = ""
     title: str = ""
+    phone: str = ""
+    website: str = ""
+    linkedin_url: str = ""
+    city: str = ""
+    country: str = ""
     fields: dict = {}
     tags: list[str] = []
     list_id: uuid.UUID | None = None
+
+
+class ContactAddOut(ContactOut):
+    existed: bool = False  # the address was already in the account; blank fields kept their old values
 
 
 async def _count_in_list(db, list_id) -> int:
@@ -466,26 +477,42 @@ async def human_clicks(db, message_ids: list) -> dict:
     return out
 
 
-@router.post("/contacts", response_model=ContactOut, status_code=201)
+@router.post("/contacts", response_model=ContactAddOut, status_code=201)
 async def add_contact(body: ContactIn, user: CurrentUser, db: DB):
+    """Add one contact by hand (or fill in details on an existing one with the same email)."""
     email = body.email.lower()
+    if body.list_id:
+        await get_owned(db, ContactList, body.list_id, user)
+    values = {f: " ".join(str(getattr(body, f)).split()) for f in STANDARD_FIELDS if f != "email"}
+    full = " ".join(body.full_name.split())
+    if full and not values["first_name"] and not values["last_name"]:
+        first, _, last = full.partition(" ")
+        values["first_name"], values["last_name"] = first, last
+    fields = {k: v for k, v in body.fields.items() if v not in (None, "")}
+    if full and full != f"{values['first_name']} {values['last_name']}".strip():
+        fields["FullName"] = full  # e.g. a middle name — {{FullName}} uses this over "First Last"
+
     c = (await db.execute(select(Contact).where(Contact.user_id == user.id, Contact.email == email))).scalar_one_or_none()
+    existed = c is not None
     if not c:
         if await limits.contacts_remaining(db, user) <= 0:
             raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, f"Contact limit reached ({user.max_contacts})")
-        c = Contact(user_id=user.id, email=email)
+        c = Contact(user_id=user.id, email=email, source="manual", tags=[], fields={})
         db.add(c)
-    c.first_name, c.last_name, c.company, c.title = body.first_name, body.last_name, body.company, body.title
-    c.fields = {**(c.fields or {}), **body.fields}
+    for k, v in values.items():
+        if v:
+            setattr(c, k, _clip(k, v))
+    if fields:
+        c.fields = {**(c.fields or {}), **fields}
     if body.tags:
         c.tags = clean_tags([*(c.tags or []), *body.tags])
     await db.flush()
     if body.list_id:
-        await get_owned(db, ContactList, body.list_id, user)
         await db.execute(insert(list_contacts).values(list_id=body.list_id, contact_id=c.id).on_conflict_do_nothing())
     await db.commit()
     await db.refresh(c)
-    return c
+    out = (await annotate(db, user.id, [c]))[0]
+    return ContactAddOut(**out.model_dump(), existed=existed)
 
 
 class TagsIn(BaseModel):
