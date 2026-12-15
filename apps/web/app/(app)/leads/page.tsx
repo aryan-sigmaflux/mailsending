@@ -157,6 +157,7 @@ export default function LeadsPage() {
   const [picked, setActive] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
+  const [showVars, setShowVars] = useState(false);
   const [newList, setNewList] = useState(false);
   const [listName, setListName] = useState("");
   const [importing, setImporting] = useState<ContactList | null>(null);
@@ -193,7 +194,7 @@ export default function LeadsPage() {
           ) : (
             <nav className="nav">
               {lists.data.map((l) => (
-                <a key={l.id} href="#" onClick={(e) => { e.preventDefault(); setActive(l.id); setPage(1); }} className={l.id === active ? "on" : ""}>
+                <a key={l.id} href="#" onClick={(e) => { e.preventDefault(); setActive(l.id); setPage(1); setShowVars(false); }} className={l.id === active ? "on" : ""}>
                   <Users /><span className="truncate-1 flex-1">{l.name}</span><span className="count" style={{ display: "inline" }}>{num(l.contact_count)}</span>
                 </a>
               ))}
@@ -211,7 +212,12 @@ export default function LeadsPage() {
               <div className="flex items-center gap-3 flex-wrap">
                 <div className="flex-1 min-w-[200px]">
                   <h3>{current.name}</h3>
-                  <p className="card-sub">{num(current.contact_count)} contacts{current.columns.length ? ` · custom variables: ${current.columns.map((c) => `{{${c}}}`).join(" ")}` : ""}</p>
+                  <p className="card-sub">
+                    {num(current.contact_count)} contacts
+                    {current.columns.length > 0 && <> · {current.columns.length} custom variable{current.columns.length === 1 ? "" : "s"}{" "}
+                      <button type="button" className="underline hover:text-txt" onClick={() => setShowVars((v) => !v)}>{showVars ? "Hide" : "Show"}</button></>}
+                  </p>
+                  {showVars && current.columns.length > 0 && <p className="card-sub mt-1">{current.columns.map((c) => `{{${c}}}`).join(" ")}</p>}
                 </div>
                 <div className="ask" style={{ height: 38, width: 240 }}><Search /><input placeholder="Search contacts" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
                 <button className="btn btn-sm btn-ghost" onClick={() => setAddingTo(current)}><UserPlus /> Add contact</button>

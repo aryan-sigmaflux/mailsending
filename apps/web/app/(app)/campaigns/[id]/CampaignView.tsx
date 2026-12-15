@@ -297,7 +297,7 @@ function Live({ c }: { c: Campaign }) {
     onError: toast.err,
   });
   const s = c.stats;
-  const tiles = [["Leads", s.contacts, ""], ["Sent", s.sent, ""], ["Opened", s.opened, pct(s.opened, s.sent)], ["Clicked", s.clicked, pct(s.clicked, s.sent)], ["Replied", s.replied, pct(s.replied, s.sent)], ["Bounced", s.bounced, pct(s.bounced, s.sent)]] as const;
+  const tiles = [["Leads", s.contacts, ""], ["Sent", s.sent, ""], ["Delivered", s.sent - s.bounced, `${pct(s.sent - s.bounced, s.sent)} delivered`], ["Opened", s.opened, pct(s.opened, s.sent)], ["Clicked", s.clicked, pct(s.clicked, s.sent)], ["Replied", s.replied, pct(s.replied, s.sent)], ["Bounced", s.bounced, `${pct(s.bounced, s.sent)} bounce rate`]] as const;
 
   return (
     <>

@@ -41,7 +41,7 @@ export default function CampaignsPage() {
         ) : (
           <div className="overflow-x-auto">
             <table className="table">
-              <thead><tr><th>Campaign</th><th>Status</th><th style={{ width: 170 }}>Progress</th><th>Sent</th><th>Opened</th><th>Replied</th><th>Bounced</th><th /></tr></thead>
+              <thead><tr><th>Campaign</th><th>Status</th><th style={{ width: 170 }}>Progress</th><th>Sent</th><th>Delivered</th><th>Opened</th><th>Replied</th><th>Bounced</th><th /></tr></thead>
               <tbody>
                 {list.map((c) => {
                   const s = c.stats;
@@ -57,9 +57,10 @@ export default function CampaignsPage() {
                       <td><StatusBadge status={c.status} /></td>
                       <td>{s.contacts ? <><div className="text-[12px] mb-1.5">{num(done)} / {num(s.contacts)} leads</div><Meter value={done} max={s.contacts} /></> : <span className="text-faint text-[12px]">Not launched</span>}</td>
                       <td>{num(s.sent)}</td>
+                      <td>{num(s.sent - s.bounced)} <span className="text-muted text-[11px]">{pct(s.sent - s.bounced, s.sent)}</span></td>
                       <td>{num(s.opened)} <span className="text-muted text-[11px]">{pct(s.opened, s.sent)}</span></td>
                       <td>{num(s.replied)} <span className="text-muted text-[11px]">{pct(s.replied, s.sent)}</span></td>
-                      <td className={s.sent && s.bounced / s.sent > 0.03 ? "text-red" : ""}>{num(s.bounced)}</td>
+                      <td className={s.sent && s.bounced / s.sent > 0.03 ? "text-red" : ""}>{num(s.bounced)} <span className="text-[11px] opacity-70">{pct(s.bounced, s.sent)}</span></td>
                       <td>
                         <div className="flex justify-end gap-1.5">
                           {c.status === "running" && <button className="btn btn-icon btn-sm btn-dark" title="Pause" onClick={() => act.mutate({ id: c.id, a: "pause" })}><Pause /></button>}
