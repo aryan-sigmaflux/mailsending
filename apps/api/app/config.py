@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     VERIFIER_MAIL_FROM: str = "check@verify.example.com"
     VERIFIER_SMTP_TIMEOUT: float = 10.0
 
+    # ── Domain checks ───────────────────────────────
+    # Hostname or IP of a private DNS resolver for blacklist lookups. Empty = the system resolver. Blacklists
+    # refuse public resolvers (8.8.8.8, 1.1.1.1), so production points this at the dnsbl-resolver container.
+    DNSBL_RESOLVER: str = ""
+
     # ── Worker ──────────────────────────────────────
     ENGINE_TICK_SECONDS: int = 20
     REPLY_POLL_SECONDS: int = 120

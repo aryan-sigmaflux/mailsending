@@ -44,7 +44,7 @@ function CheckGrid({ check }: { check: DomainCheck }) {
             {typeof c.record === "string" && <code className="block text-[11px] text-muted mt-2 break-all">{c.record}</code>}
             {c.records && <div className="text-[11px] text-muted mt-2">{c.records.map((r) => `${r.priority} ${r.host}`).join(" · ")}</div>}
             {c.listed && c.listed.length > 0 && <div className="text-[11px] text-red mt-2">{c.listed.map((l) => l.list).join(", ")}</div>}
-            {c.status !== "pass" && <p className="text-[11.5px] text-pink mt-2">Fix: {fix}</p>}
+            {c.status !== "pass" && <p className="text-[11.5px] text-pink mt-2">Fix: {key === "blacklists" && c.status === "warn" ? "Not a listing. The blacklist refused our lookup; check the domain on its website by hand." : fix}</p>}
           </div>
         );
       })}

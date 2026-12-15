@@ -44,6 +44,7 @@ export interface CheckItem {
   records?: { priority: number; host: string }[];
   selectors?: { selector: string; record: string }[];
   listed?: { list: string; target: string }[];
+  refused?: { list: string; target: string }[];
   checked?: number;
   expected?: string;
 }

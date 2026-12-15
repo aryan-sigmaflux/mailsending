@@ -85,6 +85,18 @@ copy it again (step 5).
 If you use Google/Microsoft OAuth, register the redirect URIs
 `https://sendharbor.sigmaflux.in/api/v1/mailboxes/oauth/google/callback` and `…/microsoft/callback`.
 
+## Blacklist checks (dnsbl-resolver)
+
+Domain checks ask the blacklists through `sfmail-dnsbl-resolver`, a private Unbound resolver on the internal network
+(no host port). Public resolvers such as 8.8.8.8 get "query refused" from URIBL and empty answers from Spamhaus DBL,
+which showed every domain as blacklisted. It deploys with the rest of the stack; nothing to set up. Test it with:
+
+```bash
+docker exec sfmail-dnsbl-resolver drill -Q @127.0.0.1 test.uribl.com.black.uribl.com   # should print 127.0.0.2
+```
+
+After a deploy, click re-check on each domain: stored results keep the old answer until then.
+
 ## Useful commands
 
 ```bash
