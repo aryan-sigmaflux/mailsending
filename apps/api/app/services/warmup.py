@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import async_session
 from app.models import Mailbox, User, WarmupEmail
 from app.models.mailing import DEFAULT_WARMUP
-from app.services import transport, warmup_content
+from app.services import shutdown, transport, warmup_content
 from app.services.schedule import tz
 
 log = logging.getLogger("warmup")
@@ -340,7 +340,7 @@ async def send_tick() -> None:
         random.shuffle(order)
         sends = 0
         for mb, user in order:
-            if sends >= MAX_SENDS_PER_TICK:
+            if sends >= MAX_SENDS_PER_TICK or shutdown.requested:
                 break
             s = stats[mb.id]
             if not _is_due(user, s, daily_target(settings_of(mb), s["active_days"] + 1), now):

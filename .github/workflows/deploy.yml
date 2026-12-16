@@ -36,7 +36,13 @@ jobs:
             git fetch --prune origin main
             git reset --hard "$SHA"
 
-            docker compose -p sfmail -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --build --remove-orphans
+            # Build while the old containers keep running, so sending only pauses for the swap.
+            docker compose -p sfmail -f deploy/docker-compose.prod.yml --env-file deploy/.env build
+            # Stop the sending worker gracefully first: it saves what it has sent, then exits (usually seconds).
+            # A recreate can hard-kill a container that was created without stop_grace_period, losing sends it
+            # had not saved yet, so they would go out again.
+            docker stop -t 600 sfmail-worker 2>/dev/null || true
+            docker compose -p sfmail -f deploy/docker-compose.prod.yml --env-file deploy/.env up -d --remove-orphans
             docker image prune -f
 
             # Smoke check: API answers from inside its container.

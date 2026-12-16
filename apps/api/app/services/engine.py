@@ -24,7 +24,7 @@ from app.database import async_session
 from app.models import Campaign, CampaignContact, Contact, Mailbox, Message, SiteResearch, Suppression, Template, User
 from app.models.campaign import LIVE_STATES
 from app.services import graph as g
-from app.services import limits, outreach, renderer, research, transport
+from app.services import limits, outreach, renderer, research, shutdown, transport
 from app.services.schedule import add_wait, in_window, is_instant, next_window_start
 
 log = logging.getLogger("engine")
@@ -58,6 +58,8 @@ async def tick() -> None:
     async with async_session() as db:
         ids = (await db.execute(select(Campaign.id).where(Campaign.status == "running"))).scalars().all()
     for cid in ids:
+        if shutdown.requested:
+            break
         try:
             await process_campaign(cid)
         except Exception:  # noqa: BLE001 — one broken campaign must not stall the others
@@ -94,6 +96,8 @@ async def process_campaign(cid: uuid.UUID) -> None:
         if due:
             ctx = await _build_ctx(db, camp, user)
             for cc in due:
+                if shutdown.requested:  # stop after the email in flight; the rest stay due for the next run
+                    break
                 await advance(ctx, cc)
             await db.commit()
 

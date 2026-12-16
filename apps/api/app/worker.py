@@ -12,7 +12,7 @@ import signal
 import redis.asyncio as aioredis
 
 from app.config import settings
-from app.services import engine, research, warmup
+from app.services import engine, research, shutdown, warmup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # research fetches dozens of URLs per site
@@ -41,9 +41,15 @@ async def _every(name: str, seconds: int, fn, r: aioredis.Redis, stop: asyncio.E
 async def main() -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    def _on_signal() -> None:
+        log.info("stop requested: finishing the email in flight, then exiting")
+        shutdown.request()  # sending loops end after the current email
+        stop.set()  # job loops don't start another run
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, stop.set)
+            loop.add_signal_handler(sig, _on_signal)
         except NotImplementedError:  # Windows
             pass
     r = aioredis.from_url(settings.REDIS_URL)

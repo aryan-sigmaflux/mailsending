@@ -64,6 +64,10 @@ services:
     image: sfmail-api
     container_name: sfmail-worker
     restart: unless-stopped
+    # On a deploy the worker finishes the email in flight, saves it, then exits (usually seconds). Docker's default
+    # 10s before a hard kill could cut a slow send off before it is saved, and the engine would send it again.
+    # 10m covers the worst single send (~14 SMTP steps × 30s timeout + OAuth refresh).
+    stop_grace_period: 10m
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://sfmail:${POSTGRES_PASSWORD}@postgres:5432/sfmail
