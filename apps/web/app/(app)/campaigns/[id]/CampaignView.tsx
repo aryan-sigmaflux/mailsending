@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChartColumn, CircleCheck, CircleExclamationPoint, Eye, MousePointerClick, Pause, Play, Reply, Rocket, Save, Search, X } from "lucide-react";
+import { ArrowLeft, ChartColumn, CircleCheck, CircleExclamationPoint, Eye, MousePointerClick, Pause, Play, Reply, Rocket, Save, Search, Settings, X } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -285,8 +285,60 @@ function Setup({ c }: { c: Campaign }) {
   );
 }
 
+/** Settings that can still change after launch (the engine re-reads them on every run). Content and audience are frozen. */
+function EditSettings({ c, onClose }: { c: Campaign; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [f, setF] = useState(c);
+  const set = (p: Partial<Campaign>) => setF((s) => ({ ...s, ...p }));
+  const mbs = useQuery({ queryKey: ["mailboxes"], queryFn: () => get<Mailbox[]>("/mailboxes") });
+  const sch = f.schedule;
+  const instant = sch.mode === "instant";
+  const capOk = Number.isInteger(f.settings.daily_cap) && f.settings.daily_cap >= 1;
+  const save = useMutation({
+    mutationFn: () => put<Campaign>(`/campaigns/${c.id}`, { name: f.name, kind: c.kind, sequence_id: c.sequence_id, template_ids: c.template_ids, list_ids: c.list_ids, tags: c.tags ?? [], contact_ids: c.contact_ids ?? [], mailbox_ids: f.mailbox_ids, schedule: f.schedule, settings: f.settings }),
+    onSuccess: (x) => { toast.ok("Settings saved — resume to apply them"); qc.setQueryData(["campaign", c.id], x); qc.invalidateQueries({ queryKey: ["campaigns"] }); onClose(); },
+    onError: toast.err,
+  });
+
+  return (
+    <Modal open onClose={onClose} title="Edit campaign settings" sub="Templates and leads stay as launched." wide
+      footer={<><button className="btn btn-dark" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!capOk || !f.mailbox_ids.length || save.isPending} onClick={() => save.mutate()}>{save.isPending ? <Spinner /> : <><Save /> Save</>}</button></>}>
+      <div className="flex flex-col gap-4">
+        <Field label="Name"><input className="input" value={f.name} onChange={(e) => set({ name: e.target.value })} /></Field>
+        <div className="grid gap-4" style={{ gridTemplateColumns: "1fr 1fr" }}>
+          <Field label="Max emails per day (this campaign)" hint={capOk ? undefined : <span className="text-red">Enter a whole number of at least 1</span>}>
+            <input className="input" type="number" min={1} step={1} value={Number.isNaN(f.settings.daily_cap) ? "" : f.settings.daily_cap} onChange={(e) => set({ settings: { ...f.settings, daily_cap: e.target.valueAsNumber } })} />
+          </Field>
+          <label className="flex items-center gap-3 text-[13.5px] mt-6"><Toggle on={f.settings.stop_on_reply} onChange={(v) => set({ settings: { ...f.settings, stop_on_reply: v } })} label="Stop on reply" /> Stop sequence when a lead replies</label>
+        </div>
+        <div className="field"><span>Mailboxes (rotated){!f.mailbox_ids.length && <small className="text-red"> — choose at least one</small>}</span>
+          <Picker items={mbs.data ?? []} value={f.mailbox_ids} onChange={(v) => set({ mailbox_ids: v })} empty={<>No mailboxes — <Link className="text-pink" href="/mailboxes">connect one</Link></>}
+            render={(m) => <span className="flex items-center gap-2.5"><ProviderBadge provider={m.provider} /><span className="truncate-1 flex-1">{m.email}</span><small className="text-muted">{m.daily_limit}/day</small>{m.status !== "active" && <StatusBadge status={m.status} />}</span>} />
+        </div>
+        <div><Seg value={instant ? "instant" : "window"} onChange={(m) => set({ schedule: { ...sch, mode: m, ...(m === "instant" ? { start_at: null } : {}) } })}
+          options={[{ value: "instant", label: "Send anytime" }, { value: "window", label: "Custom schedule" }]} /></div>
+        <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))" }}>
+          <Field label="Time zone"><select className="select" value={sch.timezone} onChange={(e) => set({ schedule: { ...sch, timezone: e.target.value } })}>{TIMEZONES.map((z) => <option key={z}>{z}</option>)}</select></Field>
+          {!instant && <>
+            <Field label="From"><input className="input" type="time" value={sch.start} onChange={(e) => set({ schedule: { ...sch, start: e.target.value } })} /></Field>
+            <Field label="To"><input className="input" type="time" value={sch.end} onChange={(e) => set({ schedule: { ...sch, end: e.target.value } })} /></Field>
+          </>}
+        </div>
+        {(!instant || c.kind === "sequence") && <div className="field"><span>Working days</span>
+          <div className="flex gap-1.5 flex-wrap">
+            {DAYS.map((d, i) => (
+              <button key={d} type="button" className={`chip ${sch.days.includes(i) ? "on" : ""}`} onClick={() => set({ schedule: { ...sch, days: sch.days.includes(i) ? sch.days.filter((x) => x !== i) : [...sch.days, i].sort() } })}><span>{d}</span></button>
+            ))}
+          </div>
+        </div>}
+      </div>
+    </Modal>
+  );
+}
+
 function Live({ c }: { c: Campaign }) {
   const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
   const [state, setState] = useState("");
   const [eng, setEng] = useState("");
   const ccs = useQuery({ queryKey: ["cc", c.id, state, eng], queryFn: () => get<Paged<CC>>(`/campaigns/${c.id}/contacts?size=100${state ? `&state=${state}` : ""}${eng ? `&engagement=${eng}` : ""}`), refetchInterval: 15_000 });
@@ -313,9 +365,11 @@ function Live({ c }: { c: Campaign }) {
         <div className="flex gap-2">
           <Link href={`/campaigns/${c.id}/analytics`} className="btn btn-dark"><ChartColumn /> Analytics</Link>
           {c.status === "running" && <button className="btn btn-dark" onClick={() => act.mutate("pause")}><Pause /> Pause</button>}
-          {c.status === "paused" && <button className="btn btn-primary" onClick={() => act.mutate("launch")}><Play /> Resume</button>}
+          {c.status === "paused" && <button className="btn btn-dark" onClick={() => setEditing(true)}><Settings /> Edit settings</button>}
+          {c.status === "paused" && <button className="btn btn-primary" onClick={() => act.mutate("launch")} disabled={act.isPending}><Play /> Resume</button>}
         </div>
       </header>
+      {editing && <EditSettings c={c} onClose={() => setEditing(false)} />}
 
       <div className="grid gap-3 in" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
         {tiles.map(([l, v, p], i) => (

@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, false, func, literal_column, or_, select, true
+from sqlalchemy import String, cast, false, func, literal_column, or_, select, true, update
 from sqlalchemy.dialects.postgresql import ARRAY, insert
 
 from app.core.deps import DB, CurrentUser, get_owned
@@ -144,8 +144,12 @@ async def get_campaign(campaign_id: uuid.UUID, user: CurrentUser, db: DB):
 async def update_campaign(campaign_id: uuid.UUID, body: CampaignIn, user: CurrentUser, db: DB):
     c = await get_owned(db, Campaign, campaign_id, user)
     await _check_refs(db, user, body)
-    if c.status in ("running", "completed"):
-        # Only safe fields may change on a live campaign.
+    cap = body.settings.get("daily_cap")
+    if cap is not None and (not isinstance(cap, int) or isinstance(cap, bool) or cap < 1):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Max emails per day must be a whole number of at least 1")
+    if c.status != "draft":
+        # After launch, what to send and who to send to are frozen (graph snapshot + enrolled leads),
+        # so only fields the engine re-reads on every run may change.
         c.name = body.name.strip() or c.name
         c.mailbox_ids = [str(i) for i in body.mailbox_ids] or c.mailbox_ids
         c.schedule = {**c.schedule, **body.schedule}
@@ -277,6 +281,16 @@ async def launch(campaign_id: uuid.UUID, body: LaunchIn, user: CurrentUser, db: 
                 id=uuid.uuid4(), campaign_id=c.id, contact_id=ct.id, user_id=user.id, state="pending",
             ).on_conflict_do_nothing())
         c.started_at = datetime.now(timezone.utc)
+    else:
+        # Resuming: leads held back by the old cap, sending window or mailbox limits re-check now under the
+        # current settings (the engine re-defers any that still can't send). Sequence waits ("waiting") keep their time.
+        now = datetime.now(timezone.utc)
+        await db.execute(
+            update(CampaignContact)
+            .where(CampaignContact.campaign_id == c.id, CampaignContact.state.in_(("pending", "active")),
+                   CampaignContact.next_run_at > now)
+            .values(next_run_at=now)
+        )
     c.status = "running"
     await db.commit()
     await db.refresh(c)
@@ -290,6 +304,7 @@ async def pause(campaign_id: uuid.UUID, user: CurrentUser, db: DB):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Campaign isn't running")
     c.status = "paused"
     await db.commit()
+    await db.refresh(c)  # updated_at is set by the DB on update; reload it before serializing
     return (await _out(db, [c]))[0]
 
 
