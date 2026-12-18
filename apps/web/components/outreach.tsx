@@ -44,7 +44,7 @@ interface HistoryMessage {
   id: string; subject: string; status: string; error: string | null; sent_at: string; mailbox: string | null;
   campaign: string | null; campaign_id: string | null; campaign_kind: string | null; stage: Stage | null; template: string | null;
   opened_at: string | null; open_count: number; clicked_at: string | null; click_count: number;
-  clicks: { url: string; at: string }[]; replied_at: string | null; reply: string | null;
+  clicks: { url: string; at: string }[]; replied_at: string | null; reply: string | null; reply_by_other: string | null;
 }
 
 /** Everything sent to one lead (campaign, step, mailbox) and what they did — plus the do-not-contact switch. */
@@ -108,7 +108,7 @@ export function ContactHistoryModal({ contactId, onClose }: { contactId: string 
                   <div className="flex gap-3 flex-wrap mt-2 text-[12px]">
                     <span className={m.opened_at ? "text-txt" : "text-faint"}><Eye width={13} className="inline -mt-0.5" /> {m.opened_at ? `Opened ${m.open_count > 1 ? `${m.open_count}× · ` : ""}${ago(m.opened_at)}` : "Not opened"}</span>
                     <span className={m.clicks.length ? "text-pink" : "text-faint"}><MousePointerClick width={13} className="inline -mt-0.5" /> {m.clicks.length ? `${m.clicks.length} click${m.clicks.length > 1 ? "s" : ""}` : "No clicks"}</span>
-                    <span className={m.replied_at ? "text-green" : "text-faint"}><Reply width={13} className="inline -mt-0.5" /> {m.replied_at ? `Replied ${ago(m.replied_at)}` : "No reply"}</span>
+                    <span className={m.replied_at ? "text-green" : "text-faint"}><Reply width={13} className="inline -mt-0.5" /> {m.replied_at ? `${m.reply_by_other ? `${m.reply_by_other} replied` : "Replied"} ${ago(m.replied_at)}` : "No reply"}</span>
                   </div>
                   {m.clicks.length > 0 && (
                     <ul className="mt-1.5 text-[11.5px] text-txt-2 flex flex-col gap-0.5">

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base, IdMixin, TimestampMixin
@@ -72,6 +72,8 @@ class Message(IdMixin, Base):
     template_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("templates.id", ondelete="SET NULL"))
     node_id: Mapped[str | None] = mapped_column(String(64))
     to_email: Mapped[str] = mapped_column(String(320))
+    # Extra people copied on a hand-composed email (campaign emails never have any).
+    cc_emails: Mapped[list[str]] = mapped_column(ARRAY(String(320)), default=list, server_default="{}")
     subject: Mapped[str] = mapped_column(String(500), default="")
     body_html: Mapped[str] = mapped_column(Text, default="")
     message_id_header: Mapped[str] = mapped_column(String(255), unique=True, index=True)
@@ -86,6 +88,15 @@ class Message(IdMixin, Base):
     click_count: Mapped[int] = mapped_column(Integer, default=0)
     # Inbound reply body (for the unified inbox)
     reply_snippet: Mapped[str | None] = mapped_column(Text)
+    # Who sent that reply (the lead, or e.g. someone in CC); NULL for replies detected before this was recorded.
+    reply_from: Mapped[str | None] = mapped_column(String(320))
+    # Everyone else on that reply (its From/To/Cc minus our mailbox and the lead): kept in CC when we answer.
+    reply_cc: Mapped[list[str]] = mapped_column(ARRAY(String(320)), default=list, server_default="{}")
+
+    @property
+    def reply_by_other(self) -> str | None:
+        """The address that sent the reply when it wasn't the lead (someone in CC, or a colleague they forwarded to)."""
+        return self.reply_from if self.reply_from and self.reply_from != self.to_email.lower() else None
 
 
 class Event(IdMixin, Base):

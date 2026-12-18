@@ -14,10 +14,31 @@ from app.services import limits, outreach, renderer, transport
 
 router = APIRouter(prefix="/messages", tags=["messages"])
 
+MAX_CC = 20
+
+
+async def clean_cc(db, user_id: uuid.UUID, cc: list, *, to: str, own: str) -> list[str]:
+    """CC addresses lower-cased and de-duplicated, minus the To address and the sending mailbox.
+    Refuses the send if any of them is on the do-not-contact list."""
+    out: list[str] = []
+    for a in cc:
+        a = str(a).strip().lower()
+        if a and a not in out and a not in (to.lower(), own.lower()):
+            out.append(a)
+    if out:
+        hits = await outreach.dnc_entries(db, user_id, out)
+        if hits:
+            a, entry = next(iter(hits.items()))
+            what = "domain" if entry["entry"].startswith("@") else "address"
+            raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                                f"CC {a} is on your do-not-contact list ({entry['label'].lower()} — {what} {entry['entry']})")
+    return out
+
 
 class ComposeIn(BaseModel):
     mailbox_id: uuid.UUID
     to: EmailStr
+    cc: list[EmailStr] = Field(default_factory=list, max_length=MAX_CC)
     subject: str = Field(min_length=1, max_length=500)
     body_html: str = Field(min_length=1)
     template_id: uuid.UUID | None = None
@@ -38,6 +59,7 @@ async def send_one(body: ComposeIn, user: CurrentUser, db: DB):
         what = "domain" if entry["entry"].startswith("@") else "address"
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"{to} is on your do-not-contact list ({entry['label'].lower()} — {what} {entry['entry']})")
+    cc = await clean_cc(db, user.id, body.cc, to=to, own=mb.email)
     if await limits.sending_capacity(db, user) <= 0:
         raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, "You've reached your daily or monthly sending limit")
 
@@ -52,11 +74,12 @@ async def send_one(body: ComposeIn, user: CurrentUser, db: DB):
         track_clicks=body.track_clicks, sender_name=mb.from_name, sender_email=mb.email, signature_html=mb.signature_html,
     )
     header_id = transport.new_message_id(mb)
-    email = transport.build_message(mb, to=to, subject=subject, html=html, text=renderer.html_to_text(html), message_id=header_id)
+    email = transport.build_message(mb, to=to, subject=subject, html=html, text=renderer.html_to_text(html), message_id=header_id,
+                                    cc=cc)
     try:
         await transport.send(mb, email)
     except aiosmtplib.SMTPRecipientsRefused as e:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"The recipient was refused: {e}") from e
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"A recipient was refused: {e}") from e
     except Exception as e:  # noqa: BLE001
         await db.commit()  # keep a refreshed OAuth token, if any
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Send failed — {type(e).__name__}: {e}") from e
@@ -64,13 +87,13 @@ async def send_one(body: ComposeIn, user: CurrentUser, db: DB):
     now = datetime.now(timezone.utc)
     db.add(Message(
         id=msg_id, user_id=user.id, contact_id=contact.id if contact else None, mailbox_id=mb.id,
-        template_id=body.template_id, to_email=to, subject=subject, body_html=html, message_id_header=header_id,
+        template_id=body.template_id, to_email=to, cc_emails=cc, subject=subject, body_html=html, message_id_header=header_id,
         status="sent", sent_at=now,
     ))
     mb.last_sent_at, mb.last_error = now, None
     await limits.bump_usage(db, user.id, emails=1)
     await db.commit()
-    return {"id": msg_id, "to": to, "subject": subject, "sent_at": now}
+    return {"id": msg_id, "to": to, "cc": cc, "subject": subject, "sent_at": now}
 
 
 @router.get("/single")

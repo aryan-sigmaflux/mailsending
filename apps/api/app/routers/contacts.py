@@ -458,7 +458,7 @@ async def contact_history(contact_id: uuid.UUID, user: CurrentUser, db: DB):
             "campaign": camp.name if camp else None, "campaign_id": camp.id if camp else None,
             "campaign_kind": camp.kind if camp else None, "stage": stage, "template": tname,
             "opened_at": m.opened_at, "open_count": m.open_count, "clicked_at": m.clicked_at, "click_count": m.click_count,
-            "clicks": clicks.get(m.id, []), "replied_at": m.replied_at, "reply": m.reply_snippet,
+            "clicks": clicks.get(m.id, []), "replied_at": m.replied_at, "reply": m.reply_snippet, "reply_by_other": m.reply_by_other,
         })
     out = (await annotate(db, user.id, [c]))[0]
     return {"contact": out, "messages": messages}

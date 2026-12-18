@@ -409,6 +409,11 @@ async def poll_mailbox(mailbox_id: uuid.UUID) -> int:
                     msg.replied_at = utcnow()
                 msg.opened_at = msg.opened_at or msg.replied_at  # a reply implies it was read (images may be blocked)
                 msg.reply_snippet = transport.strip_quoted(it["body"])[:4000]  # their words, not the quoted thread
+                # Who wrote it (the lead, or someone in CC / forwarded to) and who else they kept on the thread.
+                replier = next(iter(transport.addresses(it["from"])), None)
+                msg.reply_from = replier[:320] if replier else None
+                skip = {mb.email.lower(), msg.to_email.lower()}
+                msg.reply_cc = [a[:320] for a in transport.addresses(it["from"], it["to"], it["cc"]) if a not in skip][:50]
                 db.add(Event(user_id=mb.user_id, message_id=msg.id, campaign_id=msg.campaign_id,
                              contact_id=msg.contact_id, kind="reply", meta={"from": it["from"], "subject": it["subject"]}))
                 camp = await db.get(Campaign, msg.campaign_id) if msg.campaign_id else None

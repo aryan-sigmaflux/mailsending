@@ -10,7 +10,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate
+from email.utils import formataddr, formatdate, getaddresses
 
 import aiosmtplib
 
@@ -84,10 +84,13 @@ async def _smtp_client(c: Conn) -> aiosmtplib.SMTP:
 def build_message(
     mb: Mailbox, *, to: str, subject: str, html: str, text: str, message_id: str,
     in_reply_to: str | None = None, references: str | None = None, unsubscribe_url: str | None = None,
+    cc: list[str] | None = None,
 ) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = formataddr((mb.from_name or "", mb.email))
     msg["To"] = to
+    if cc:
+        msg["Cc"] = ", ".join(cc)  # aiosmtplib delivers to every To + Cc address
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=False)
     msg["Message-ID"] = message_id
@@ -185,6 +188,16 @@ _QUOTE_STARTS = [
 ]
 
 
+def addresses(*headers: str) -> list[str]:
+    """Lower-cased email addresses in From/To/Cc header values, de-duplicated, in order."""
+    out: list[str] = []
+    for _, a in getaddresses([h for h in headers if h]):
+        a = a.strip().lower()
+        if "@" in a and a not in out:
+            out.append(a)
+    return out
+
+
 def strip_quoted(text: str) -> str:
     """Just what the person wrote: cut the quoted thread below their reply. Falls back to the whole text
     if cutting would leave nothing (e.g. they replied inline inside the quote)."""
@@ -254,6 +267,8 @@ def fetch_headers_since(c: Conn, last_uid: int, limit: int = 200) -> tuple[list[
             found.append({
                 "uid": uid,
                 "from": str(m.get("From", "")),
+                "to": str(m.get("To") or ""),
+                "cc": str(m.get("Cc") or ""),
                 "subject": str(m.get("Subject", "")),
                 "in_reply_to": str(m.get("In-Reply-To") or "").strip(),
                 "references": str(m.get("References") or "").split(),

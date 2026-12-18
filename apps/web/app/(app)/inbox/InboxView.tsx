@@ -1,10 +1,11 @@
 "use client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Ban, ChartColumn, Eye, Funnel, History, Inbox, Layers, Megaphone, MousePointerClick, Reply, Search, Send, X } from "lucide-react";
+import { Ban, ChartColumn, Eye, Funnel, History, Inbox, Layers, Megaphone, MousePointerClick, Reply, Search, Send, UserPlus, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { CcField, ccValid } from "@/components/EmailListInput";
 import { ContactHistoryModal } from "@/components/outreach";
 import { toast } from "@/components/toast";
 import { Empty, Field, Modal, PageHeader, Seg, Skeleton, Spinner, StatusBadge } from "@/components/ui";
@@ -17,15 +18,22 @@ interface Base {
   campaign: string | null; campaign_id: string | null; campaign_kind: string | null; stage: Stage | null; template: string | null;
   subject: string; sent_at: string;
 }
-interface ReplyItem extends Base { reply: string | null; replied_at: string; sent_body: string }
+interface ReplyItem extends Base {
+  reply: string | null; replied_at: string; sent_body: string; cc: string[];
+  reply_by_other: string | null; reply_all_cc: string[];
+}
 interface SentItem extends Base {
   status: string; opened_at: string | null; open_count: number; clicked_at: string | null; click_count: number; replied_at: string | null;
 }
 interface SentDetail {
-  id: string; to: string; contact_id: string | null; subject: string; body: string; status: string; error: string | null;
+  id: string; to: string; cc: string[]; contact_id: string | null; subject: string; body: string; status: string; error: string | null;
   opened_at: string | null; open_count: number; clicked_at: string | null; click_count: number; clicks: { url: string; at: string }[];
-  replied_at: string | null; reply: string | null; dnc: DncEntry | null;
+  replied_at: string | null; reply: string | null; reply_by_other: string | null; dnc: DncEntry | null;
 }
+
+/** Heading over a reply: says who wrote it when it wasn't the lead (e.g. someone in CC). */
+const replyHeading = (other: string | null, cc: string[] = []) =>
+  other ? `Reply from ${other}${cc.includes(other) ? " (in CC)" : ""}` : "Their reply";
 interface CampaignCounts { id: string | null; name: string; kind: string | null; count: number; stages: (Stage & { count: number })[] }
 
 type View = "replies" | "sent";
@@ -141,6 +149,7 @@ function SentPane({ item }: { item: SentItem }) {
       <div>
         <h3>{item.subject || "(no subject)"}</h3>
         <p className="card-sub">To {item.name ? `${item.name} · ` : ""}{item.to}{item.company ? ` · ${item.company}` : ""}{item.mailbox ? ` — from ${item.mailbox}` : ""} · {new Date(item.sent_at).toLocaleString()}</p>
+        {d?.cc?.length ? <p className="card-sub">CC {d.cc.join(", ")}</p> : null}
         <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
           {item.campaign_id ? (
             <Link href={`/campaigns/${item.campaign_id}/analytics`} className="badge b-pink" title="Open campaign analytics"><Megaphone /> {item.campaign} <ChartColumn /></Link>
@@ -168,7 +177,7 @@ function SentPane({ item }: { item: SentItem }) {
         )}
         {d.reply?.trim() && (
           <div className="tile" style={{ boxShadow: "inset 0 0 0 1px rgba(79,214,127,.3)" }}>
-            <div className="text-[11.5px] text-green mb-2">Their reply · {ago(d.replied_at)}</div>
+            <div className="text-[11.5px] text-green mb-2">{replyHeading(d.reply_by_other, d.cc)} · {ago(d.replied_at)}</div>
             <pre className="whitespace-pre-wrap font-sans text-[13px] leading-relaxed">{d.reply}</pre>
           </div>
         )}
@@ -181,9 +190,12 @@ function SentPane({ item }: { item: SentItem }) {
 
 function ReplyPane({ sel }: { sel: ReplyItem }) {
   const [text, setText] = useState("");
+  // Like "reply all": everyone we CC'd and everyone on their reply stays copied unless removed.
+  const [cc, setCc] = useState<string[]>(sel.reply_all_cc ?? sel.cc ?? []);
+  const [showCc, setShowCc] = useState(cc.length > 0);
   const reply = useMutation({
-    mutationFn: () => post(`/inbox/${sel.id}/reply`, { body_html: text.split("\n").map((l) => `<p>${l.replace(/</g, "&lt;") || "&nbsp;"}</p>`).join("") }),
-    onSuccess: () => { toast.ok(`Reply sent to ${sel.to}`); setText(""); },
+    mutationFn: () => post<{ cc: string[] }>(`/inbox/${sel.id}/reply`, { cc, body_html: text.split("\n").map((l) => `<p>${l.replace(/</g, "&lt;") || "&nbsp;"}</p>`).join("") }),
+    onSuccess: (r) => { toast.ok(`Reply sent to ${sel.to}${r.cc.length ? ` (+${r.cc.length} in CC)` : ""}`); setText(""); },
     onError: toast.err,
   });
   return (
@@ -200,7 +212,7 @@ function ReplyPane({ sel }: { sel: ReplyItem }) {
         </div>
       </div>
       <div className="tile" style={{ boxShadow: "inset 0 0 0 1px rgba(238,178,220,.35)" }}>
-        <div className="text-[11.5px] text-pink mb-2">Their reply · {ago(sel.replied_at)}</div>
+        <div className="text-[11.5px] text-pink mb-2">{replyHeading(sel.reply_by_other, sel.cc)} · {ago(sel.replied_at)}</div>
         {sel.reply?.trim()
           ? <pre className="whitespace-pre-wrap font-sans text-[13.5px] leading-relaxed">{sel.reply}</pre>
           : <p className="text-[13px] text-muted italic">The text of this reply couldn&apos;t be read — open it in the mailbox ({sel.mailbox ?? "inbox"}) to see it.</p>}
@@ -209,9 +221,13 @@ function ReplyPane({ sel }: { sel: ReplyItem }) {
         <summary className="text-[12px] text-muted cursor-pointer">Your email{sel.stage ? ` (${stageLabel(sel.stage, sel.campaign_kind)})` : ""} · {ago(sel.sent_at)}</summary>
         <div className="preview-frame mt-3" dangerouslySetInnerHTML={{ __html: sel.sent_body }} />
       </details>
-      <div className="mt-auto">
+      <div className="mt-auto flex flex-col gap-2">
+        {showCc && <CcField value={cc} onChange={setCc} exclude={[sel.to, sel.mailbox ?? ""]} />}
         <textarea className="textarea" placeholder={`Reply to ${sel.name || sel.to}…`} value={text} onChange={(e) => setText(e.target.value)} />
-        <div className="flex justify-end mt-2"><button className="btn btn-primary" disabled={!text.trim() || reply.isPending} onClick={() => reply.mutate()}>{reply.isPending ? <Spinner /> : <><Send /> Send reply</>}</button></div>
+        <div className="flex justify-between items-center">
+          {!showCc ? <button className="btn btn-sm btn-ghost" onClick={() => setShowCc(true)}><UserPlus /> Add CC</button> : <span />}
+          <button className="btn btn-primary" disabled={!text.trim() || !ccValid(cc) || reply.isPending} onClick={() => reply.mutate()}>{reply.isPending ? <Spinner /> : <><Send /> Send reply</>}</button>
+        </div>
       </div>
     </div>
   );
@@ -307,7 +323,7 @@ export default function InboxView() {
                 </div>
                 <div className="text-[12px] text-txt-2 truncate-1 mt-0.5">{it.subject}</div>
                 {view === "replies"
-                  ? <div className="text-[11.5px] text-muted truncate-1 mt-0.5">{((it as ReplyItem).reply ?? "").slice(0, 120)}</div>
+                  ? <div className="text-[11.5px] text-muted truncate-1 mt-0.5">{(it as ReplyItem).reply_by_other && <b className="font-medium text-txt-2">{(it as ReplyItem).reply_by_other}: </b>}{((it as ReplyItem).reply ?? "").slice(0, 120)}</div>
                   : <div className="flex items-center justify-between gap-2 mt-1"><span className="text-[11px] text-muted truncate-1">{it.mailbox ?? ""}</span><Engagement m={it as SentItem} /></div>}
               </button>
             ))}

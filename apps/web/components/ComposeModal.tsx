@@ -4,13 +4,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Send } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { CcField, ccValid } from "@/components/EmailListInput";
 import { RichEditor } from "@/components/RichEditor";
 import { toast } from "@/components/toast";
 import { Field, Modal, Spinner, Toggle } from "@/components/ui";
 import { get, post } from "@/lib/api";
 import type { Mailbox, Template } from "@/lib/types";
 
-const EMPTY = { mailbox_id: "", to: "", subject: "", body_html: "", template_id: "", track_opens: true, track_clicks: false };
+const EMPTY = { mailbox_id: "", to: "", cc: [] as string[], subject: "", body_html: "", template_id: "", track_opens: true, track_clicks: false };
 
 /** Write and send a single email from one of the user's mailboxes (outside any campaign). */
 export function ComposeModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -29,10 +30,12 @@ export function ComposeModal({ open, onClose }: { open: boolean; onClose: () => 
     set(t ? { template_id: id, subject: t.subject, body_html: t.body_html, track_opens: t.track_opens, track_clicks: t.track_clicks } : { template_id: "" });
   };
 
+  const [showCc, setShowCc] = useState(false);
   const send = useMutation({
-    mutationFn: () => post<{ to: string }>("/messages/send", { ...f, mailbox_id: mailboxId, to: f.to.trim(), template_id: f.template_id || null }),
+    mutationFn: () => post<{ to: string; cc: string[] }>("/messages/send", { ...f, mailbox_id: mailboxId, to: f.to.trim(), template_id: f.template_id || null }),
     onSuccess: (r) => {
-      toast.ok(`Email sent to ${r.to}`);
+      toast.ok(`Email sent to ${r.to}${r.cc.length ? ` (+${r.cc.length} in CC)` : ""}`);
+      setShowCc(false);
       setF((s) => ({ ...EMPTY, mailbox_id: s.mailbox_id }));
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       qc.invalidateQueries({ queryKey: ["single-messages"] });
@@ -42,7 +45,8 @@ export function ComposeModal({ open, onClose }: { open: boolean; onClose: () => 
   });
 
   const bodyEmpty = !f.body_html.replace(/<[^>]*>/g, "").trim();
-  const ready = mailboxId && /^\S+@\S+\.\S+$/.test(f.to.trim()) && f.subject.trim() && !bodyEmpty;
+  const ccOk = ccValid(f.cc);
+  const ready = mailboxId && /^\S+@\S+\.\S+$/.test(f.to.trim()) && ccOk && f.subject.trim() && !bodyEmpty;
 
   return (
     <Modal open={open} onClose={onClose} wide title="New email" sub="Send a single email — opens, clicks and replies are tracked like campaign emails."
@@ -60,10 +64,13 @@ export function ComposeModal({ open, onClose }: { open: boolean; onClose: () => 
                 {usable.map((m) => <option key={m.id} value={m.id}>{m.from_name ? `${m.from_name} <${m.email}>` : m.email}{m.status !== "active" ? ` (${m.status})` : ""}</option>)}
               </select>
             </Field>
-            <Field label="To">
+            <Field label="To" hint={!showCc && !f.cc.length ? <button type="button" className="text-pink" onClick={() => setShowCc(true)}>+ Add CC</button> : undefined}>
               <input className="input" type="email" placeholder="name@company.com" value={f.to} onChange={(e) => set({ to: e.target.value })} autoFocus />
             </Field>
           </div>
+          {(showCc || f.cc.length > 0) && (
+            <CcField value={f.cc} onChange={(cc) => set({ cc })} exclude={[f.to.trim()]} />
+          )}
           <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
             <Field label="Subject"><input className="input" value={f.subject} onChange={(e) => set({ subject: e.target.value })} /></Field>
             <Field label="Start from a template (optional)">

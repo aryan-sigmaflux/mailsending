@@ -2,12 +2,13 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, or_, select
 
 from app.core.deps import DB, CurrentUser, get_owned
 from app.models import Campaign, Contact, Domain, Event, Mailbox, Message, Template, UsageDaily
 from app.routers.auth import build_usage
+from app.routers.messages import MAX_CC, clean_cc
 from app.services import graph, outreach, transport
 from app.services.renderer import strip_tracking
 
@@ -124,6 +125,17 @@ def _base(user_id):
             .where(Message.user_id == user_id))
 
 
+def _reply_all_cc(m: Message, mailbox_email: str | None) -> list[str]:
+    """Who to keep in CC when answering a reply ("reply all"): everyone we CC'd, plus everyone on their reply
+    (e.g. colleagues they looped in, or the CC'd person who wrote it) — minus the lead and our own mailbox."""
+    skip = {m.to_email.lower(), (mailbox_email or "").lower()}
+    out: list[str] = []
+    for a in [*(m.cc_emails or []), *(m.reply_cc or [])]:
+        if a not in skip and a not in out:
+            out.append(a)
+    return out
+
+
 @router.get("/inbox")
 async def inbox(user: CurrentUser, db: DB, mailbox_id: uuid.UUID | None = None, campaign_id: uuid.UUID | None = None,
                 node_id: str | None = None, domain: str | None = None, direct: bool = False,
@@ -144,7 +156,8 @@ async def inbox(user: CurrentUser, db: DB, mailbox_id: uuid.UUID | None = None, 
             "campaign": camp.name if camp else None, "campaign_id": camp.id if camp else None,
             "campaign_kind": camp.kind if camp else None, "stage": stage, "template": tname,
             "subject": m.subject, "reply": m.reply_snippet, "replied_at": m.replied_at,
-            "sent_body": strip_tracking(m.body_html), "sent_at": m.sent_at,
+            "sent_body": strip_tracking(m.body_html), "sent_at": m.sent_at, "cc": m.cc_emails or [],
+            "reply_by_other": m.reply_by_other, "reply_all_cc": _reply_all_cc(m, mb),
         })
     return {"total": total, "items": items}
 
@@ -192,11 +205,11 @@ async def message_detail(message_id: uuid.UUID, user: CurrentUser, db: DB):
 
     m = await get_owned(db, Message, message_id, user)
     contact = await db.get(Contact, m.contact_id) if m.contact_id else None
-    return {"id": m.id, "to": m.to_email, "contact_id": contact.id if contact else None, "subject": m.subject,
+    return {"id": m.id, "to": m.to_email, "cc": m.cc_emails or [], "contact_id": contact.id if contact else None, "subject": m.subject,
             "body": strip_tracking(m.body_html), "status": m.status, "error": m.error, "sent_at": m.sent_at,
             "opened_at": m.opened_at, "open_count": m.open_count, "clicked_at": m.clicked_at, "click_count": m.click_count,
             "clicks": (await human_clicks(db, [m.id])).get(m.id, []), "replied_at": m.replied_at, "reply": m.reply_snippet,
-            "dnc": await outreach.blocked(db, user.id, m.to_email)}
+            "reply_by_other": m.reply_by_other, "dnc": await outreach.blocked(db, user.id, m.to_email)}
 
 
 @router.get("/inbox/campaigns")
@@ -226,6 +239,7 @@ async def inbox_campaigns(user: CurrentUser, db: DB, mailbox_id: uuid.UUID | Non
 
 class ReplyIn(BaseModel):
     body_html: str
+    cc: list[EmailStr] = Field(default_factory=list, max_length=MAX_CC)
 
 
 @router.post("/inbox/{message_id}/reply")
@@ -235,15 +249,16 @@ async def reply(message_id: uuid.UUID, body: ReplyIn, user: CurrentUser, db: DB)
     if not mb:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The original mailbox no longer exists")
     from app.services.renderer import html_to_text
+    cc = await clean_cc(db, user.id, body.cc, to=msg.to_email, own=mb.email)
     subject = msg.subject if msg.subject.lower().startswith("re:") else f"Re: {msg.subject}"
     email = transport.build_message(mb, to=msg.to_email, subject=subject, html=body.body_html, text=html_to_text(body.body_html),
                                     message_id=transport.new_message_id(mb), in_reply_to=msg.message_id_header,
-                                    references=msg.message_id_header)
+                                    references=msg.message_id_header, cc=cc)
     try:
         await transport.send(mb, email)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Send failed — {type(e).__name__}: {e}")
     db.add(Event(user_id=user.id, message_id=msg.id, campaign_id=msg.campaign_id, contact_id=msg.contact_id,
-                 kind="manual_reply", meta={"body": body.body_html[:2000]}))
+                 kind="manual_reply", meta={"body": body.body_html[:2000], "cc": cc}))
     await db.commit()
-    return {"ok": True}
+    return {"ok": True, "cc": cc}
