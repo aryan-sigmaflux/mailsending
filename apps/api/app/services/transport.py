@@ -73,6 +73,9 @@ async def _smtp_client(c: Conn) -> aiosmtplib.SMTP:
     )
     await client.connect()
     if c.xoauth_token:
+        # A raw AUTH skips aiosmtplib's own EHLO, and STARTTLS wipes the earlier one (RFC 3207),
+        # so greet again or Microsoft answers "503 5.5.2 Send hello first".
+        await client.ehlo()
         resp = await client.execute_command(b"AUTH", b"XOAUTH2", _xoauth2(c.username, c.xoauth_token).encode())
         if resp.code != 235:
             raise aiosmtplib.SMTPAuthenticationError(resp.code, resp.message)
