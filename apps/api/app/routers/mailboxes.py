@@ -232,9 +232,11 @@ def _back(**params) -> RedirectResponse:
 
 
 @router.get("/oauth/{provider}/callback")
-async def oauth_callback(provider: str, db: DB, code: str = "", state: str = "", error: str = ""):
+async def oauth_callback(provider: str, db: DB, code: str = "", state: str = "", error: str = "",
+                         error_description: str = ""):
     if error:
-        return _back(error=error)
+        # Microsoft's reason (e.g. "AADSTS65001: ... has not consented") is in error_description.
+        return _back(error=f"{error}: {error_description.splitlines()[0][:200]}" if error_description else error)
     payload = decode_token(state, "state")
     if not payload or payload.get("p") != provider:
         return _back(error="invalid_state")
@@ -244,7 +246,7 @@ async def oauth_callback(provider: str, db: DB, code: str = "", state: str = "",
     try:
         tokens = await oauth.exchange_code(provider, code)
     except Exception as e:  # noqa: BLE001
-        return _back(error=f"token_exchange_failed: {type(e).__name__}")
+        return _back(error=f"token_exchange_failed: {oauth.error_detail(e)}")
     email = tokens["email"]
     mb = (await db.execute(select(Mailbox).where(Mailbox.user_id == user.id, Mailbox.email == email))).scalar_one_or_none()
     if not mb:
